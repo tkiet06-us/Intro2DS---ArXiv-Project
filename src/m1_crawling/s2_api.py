@@ -27,7 +27,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from src.common.ids import to_folder_name, validate_arxiv_id
-from src.common.utils_io import read_json, write_json
+from src.common.utils_io import append_jsonl, iter_jsonl, read_json, write_json
 from src.schemas import Reference
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,9 @@ _NON_RETRYABLE_REQUEST_ERRORS = (
 # Khớp hậu tố version, ví dụ "2310.12345v2" -> "2310.12345". ID cũ như "hep-th/9901001"
 # không kết thúc bằng vN nên không bị ảnh hưởng.
 VERSION_SUFFIX = re.compile(r"v\d+$")
+# Bài S2 báo không có (not_found) được ghi vào file này ở thư mục gốc, để lần Resume sau
+# không gọi lại S2 cho bài đó (trước đây not_found không ghi gì nên bị cào lại mỗi lần).
+NOT_FOUND_LOG = "s2_not_found.jsonl"
 
 
 class S2Error(RuntimeError):
@@ -108,12 +111,13 @@ class CrawlResult(BaseModel):
     status:
         done: gọi S2 và đã ghi file.
         skipped: references.json đã có từ lần chạy trước (Resume); không đọc lại số đếm.
+        skipped_not_found: lần chạy trước S2 đã báo không có bài này (đã ghi NOT_FOUND_LOG); không gọi lại.
         not_found: S2 không có bài này (khác với bài có mặt nhưng không trích dẫn gì).
         failed: lỗi sau khi đã thử lại (chỉ do run_s2_stage tạo ra, kèm log lỗi).
     """
 
     arxiv_id: str
-    status: Literal["done", "skipped", "not_found", "failed"]
+    status: Literal["done", "skipped", "skipped_not_found", "not_found", "failed"]
     n_refs: int = 0
     n_refs_co_arxiv_id: int = 0
 
@@ -498,6 +502,45 @@ def crawl_references(
     )
 
 
+def load_not_found(root: Path) -> set[str]:
+    """Đọc tập arxiv_id mà S2 đã báo không có (từ NOT_FOUND_LOG ở ``root``).
+
+    Args:
+        root: Thư mục gốc chứa các thư mục bài.
+
+    Returns:
+        Tập arxiv_id; rỗng nếu chưa có file.
+    """
+    return {r["arxiv_id"] for r in iter_jsonl(root / NOT_FOUND_LOG) if "arxiv_id" in r}
+
+
+def _mark_not_found(root: Path, arxiv_id: str, known: set[str]) -> None:
+    """Ghi nhớ bài not_found (không ghi trùng) để các lần Resume sau bỏ qua."""
+    if arxiv_id in known:
+        return
+    try:
+        append_jsonl(root / NOT_FOUND_LOG, {"arxiv_id": arxiv_id})
+        known.add(arxiv_id)
+    except OSError:
+        logger.exception("Không ghi được %s cho %s", NOT_FOUND_LOG, arxiv_id)
+
+
+def pending_ids(arxiv_ids: Iterable[str], root: Path) -> list[str]:
+    """Các bài S2 còn phải xử lý: chưa có references.json và chưa được đánh dấu not_found.
+
+    Gồm cả bài từng ``failed`` lẫn bài chưa thử lần nào. Rỗng nghĩa là có thể bỏ qua cả stage S2.
+
+    Args:
+        arxiv_ids: Các mã arXiv cần kiểm tra.
+        root: Thư mục gốc chứa các thư mục bài.
+
+    Returns:
+        Danh sách ID còn pending theo thứ tự đầu vào.
+    """
+    not_found = load_not_found(root)
+    return [aid for aid in arxiv_ids if not _is_done(root, aid, not_found)]
+
+
 def crawl_references_batch(
     arxiv_ids: list[str],
     root: Path,
@@ -531,6 +574,9 @@ def crawl_references_batch(
     # Phân loại: bài đã xong (skipped) và bài cần crawl.
     to_fetch: list[str] = []
     skipped_set: set[str] = set()
+    not_found_known = load_not_found(root) if resume else set()
+    skipped_nf_set: set[str] = set()
+    all_not_found = load_not_found(root)  # để không ghi trùng khi đánh dấu mới
     for arxiv_id in arxiv_ids:
         try:
             target = root / to_folder_name(arxiv_id) / "references.json"
@@ -540,6 +586,8 @@ def crawl_references_batch(
             continue
         if resume and target.exists():
             skipped_set.add(arxiv_id)
+        elif resume and arxiv_id in not_found_known:
+            skipped_nf_set.add(arxiv_id)  # lần trước S2 đã báo không có: không cào lại
         else:
             # Không cần validate lại
             to_fetch.append(arxiv_id)
@@ -588,6 +636,9 @@ def crawl_references_batch(
             # Không có request cho bài skipped → không cộng giờ mạng.
             result = CrawlResult(arxiv_id=arxiv_id, status="skipped")
             api_seconds = 0.0
+        elif arxiv_id in skipped_nf_set:
+            result = CrawlResult(arxiv_id=arxiv_id, status="skipped_not_found")
+            api_seconds = 0.0
         elif arxiv_id in failed_ids:
             # Batch call đã được gửi nhưng lỗi — mạng đã tiêu → cộng giờ mạng.
             result = CrawlResult(arxiv_id=arxiv_id, status="failed")
@@ -606,6 +657,7 @@ def crawl_references_batch(
             try:
                 if refs is None:
                     logger.warning("S2 không có bài %s", arxiv_id)
+                    _mark_not_found(root, arxiv_id, all_not_found)
                     result = CrawlResult(arxiv_id=arxiv_id, status="not_found")
                 else:
                     by_arxiv = to_references_json(arxiv_id, refs)
@@ -636,15 +688,16 @@ def crawl_references_batch(
 
     return results
 
-def _is_done(root: Path, arxiv_id: str) -> bool:
-    """Kiểm tra bài đã có references.json chưa (dùng cho resume).
+def _is_done(root: Path, arxiv_id: str, not_found: set[str] | None = None) -> bool:
+    """Kiểm tra bài đã xử lý xong chưa (dùng cho resume).
 
     Args:
         root: Thư mục gốc chứa các thư mục bài (tên dạng "yymm-id").
         arxiv_id: Mã arXiv chuẩn.
+        not_found: Tập bài S2 đã báo không có (từ ``load_not_found``); None thì chỉ xét file.
 
     Returns:
-        True nếu references.json đã tồn tại.
+        True nếu references.json đã tồn tại hoặc bài nằm trong ``not_found``.
         False nếu file chưa có, hoặc ID sai dạng (để lọt vào pending; lúc đó
         crawl_references_batch sẽ tự log và đánh failed).
     """
@@ -654,7 +707,7 @@ def _is_done(root: Path, arxiv_id: str) -> bool:
         # ID sai dạng: coi như chưa xong để lọt vào pending. crawl_references_batch
         # sẽ log và đánh failed riêng bài đó, các bài khác vẫn chạy.
         return False
-    return target.exists()
+    return target.exists() or (not_found is not None and arxiv_id in not_found)
 
 def run_s2_stage(
     arxiv_ids: Iterable[str],
@@ -692,8 +745,9 @@ def run_s2_stage(
     all_ids = list(arxiv_ids)
 
     # Filter resume TRƯỚC khi chia chunk để pending rải rác gom được vào ít POST nhất.
+    not_found = load_not_found(root) if resume else set()
     if resume:
-        pending = [aid for aid in all_ids if not _is_done(root, aid)]
+        pending = [aid for aid in all_ids if not _is_done(root, aid, not_found)]
     else:
         pending = all_ids
 
@@ -708,7 +762,10 @@ def run_s2_stage(
     results: list[CrawlResult] = []
     for arxiv_id in all_ids:
         if arxiv_id not in by_id:
-            skipped = CrawlResult(arxiv_id=arxiv_id, status="skipped")
+            is_nf = arxiv_id in not_found and not _is_done(root, arxiv_id)
+            skipped = CrawlResult(
+                arxiv_id=arxiv_id, status="skipped_not_found" if is_nf else "skipped"
+            )
             by_id[arxiv_id] = skipped
             if on_result is not None:
                 on_result(skipped, 0.0)

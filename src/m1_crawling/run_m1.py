@@ -354,12 +354,19 @@ def run_pipeline(
             # discovery.py (tiến trình con) vừa gọi arXiv API/OAI: request tải đầu tiên cũng
             # phải cách request cuối của nó >= delay.
             fetcher.note_external_request()
-        s2_client = s2_client or s2_api.S2Client(s2_api.S2Settings.from_config(args.config))
         arxiv_ids = [row["arxiv_id"] for row in papers]
+        # Tự bỏ qua stage S2 khi không còn bài nào pending (đã có references.json hoặc đã được
+        # đánh dấu not_found; bài failed/chưa thử vẫn là pending nên S2 vẫn chạy). --fresh_s2 thì luôn chạy.
+        skip_s2 = args.skip_s2
+        if not skip_s2 and not args.fresh_s2 and not s2_api.pending_ids(arxiv_ids, paths.out_dir):
+            logger.info("S2: khong con bai fail/pending -> tu dong skip_s2")
+            skip_s2 = True
+        if not skip_s2:
+            s2_client = s2_client or s2_api.S2Client(s2_api.S2Settings.from_config(args.config))
 
         def on_s2_result(result: s2_api.CrawlResult, seconds: float) -> None:
             # Bài skipped (đã xong ở lần chạy trước) không tốn mạng: không đưa vào trung bình.
-            if result.status != "skipped":
+            if not result.status.startswith("skipped"):
                 prof.record_paper(result.arxiv_id, seconds, result.n_refs, result.n_refs_co_arxiv_id)
 
         def crawl_arxiv() -> dict:
@@ -384,7 +391,7 @@ def run_pipeline(
         threads = []
         if not args.skip_crawl:
             threads.append(start_stage(stages["arxiv"], crawl_arxiv))
-        if not args.skip_s2:
+        if not skip_s2:
             threads.append(start_stage(stages["s2"], crawl_s2))
         try:
             while any(thread.is_alive() for thread in threads):
@@ -478,10 +485,12 @@ def _write_failure_reports(
                 })
 
     # --- S2 failures ---
+    # failed: lấy từ lần chạy này; not_found: đọc từ file đánh dấu để vẫn đủ sau Resume/auto-skip.
     s2_failures = [
-        {"arxiv_id": r.arxiv_id, "status": r.status}
-        for r in s2_results
-        if r.status in ("failed", "not_found")
+        {"arxiv_id": r.arxiv_id, "status": r.status} for r in s2_results if r.status == "failed"
+    ] + [
+        {"arxiv_id": aid, "status": "not_found"}
+        for aid in sorted(s2_api.load_not_found(paths.out_dir))
     ]
 
     # --- Metadata errors ---
