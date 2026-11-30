@@ -32,8 +32,8 @@ Mã thoát: 0 xong; 1 còn lỗi (chạy lại để thử lại); 2 sai tham s�
 Thông điệp in ra màn hình cố ý viết không dấu cho console Windows.
 """
 
-import json 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -43,7 +43,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -57,7 +57,13 @@ logger = logging.getLogger(__name__)
 
 DISCOVERY_SCRIPT = Path(__file__).with_name("discovery.py")
 EXIT_OK, EXIT_PARTIAL, EXIT_BAD_INPUT, EXIT_BLOCKED, EXIT_ABORTED, EXIT_DISK, EXIT_DISCOVERY = (
-    0, 1, 2, 3, 4, 5, 6,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
 )
 STOP_JOIN_S = 60.0  # sau Ctrl+C: chờ luồng arXiv dừng gọn (xong request đang chạy + trích xuất nốt)
 
@@ -162,7 +168,9 @@ def run_discovery(args: argparse.Namespace, paths: Paths, contact: str) -> None:
         full.append("--fresh")
     logger.info("Discovery (full): %s", " ".join(full).replace(contact, "<email>"))
     if subprocess.run(full, check=False).returncode != 0:
-        raise DiscoveryFailedError("discovery.py --mode full that bai (chay lai cung lenh de resume)")
+        raise DiscoveryFailedError(
+            "discovery.py --mode full that bai (chay lai cung lenh de resume)"
+        )
 
     patch = [
         sys.executable, str(DISCOVERY_SCRIPT), "--mode", "patch", "--contact", contact,
@@ -181,6 +189,7 @@ def run_discovery(args: argparse.Namespace, paths: Paths, contact: str) -> None:
 def _ratio(num: float, den: float) -> float | None:
     return round(num / den, 4) if den else None
 
+
 def _read_discovery_peak_ram(paths: Paths, name: str) -> float | None:
     """Đọc RAM đỉnh do discovery.py tự đo (ru_maxrss/peak_wset) để đối chiếu với Profiler.
 
@@ -196,6 +205,7 @@ def _read_discovery_peak_ram(paths: Paths, name: str) -> float | None:
     except (OSError, ValueError, KeyError, TypeError):
         logger.warning("Khong doc duoc RAM dinh tu %s", report)
         return None
+
 
 def build_stats(
     args: argparse.Namespace,
@@ -229,7 +239,7 @@ def build_stats(
     discovery_peak_ram = _read_discovery_peak_ram(paths, args.name)
     return {
         "name": args.name,
-        "generated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "generated_utc": datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S"),
         "interrupted": interrupted,
         "n_papers": n_papers,
         "discovery_seconds": discovery_seconds,
@@ -260,7 +270,9 @@ def build_stats(
     }
 
 
-def exit_code_for(stages: dict[str, Stage], crawl_summary: dict | None, s2_results: list[Any]) -> int:
+def exit_code_for(
+    stages: dict[str, Stage], crawl_summary: dict | None, s2_results: list[Any]
+) -> int:
     """Chọn mã thoát theo mức nghiêm trọng của lỗi (chặn > đầy đĩa > dừng > lỗi thường)."""
     error = stages["arxiv"].error
     if isinstance(error, crawler.CrawlBlockedError):
@@ -337,7 +349,7 @@ def run_pipeline(
             discovery_seconds = time.monotonic() - started
             logger.info("Discovery xong sau %.0fs", discovery_seconds)
         if not paths.discovery.exists():
-            print(f"LOI: khong thay file discovery {paths.discovery}", file=sys.stderr)
+            sys.stderr.write(f"LOI: khong thay file discovery {paths.discovery}\n")
             return EXIT_BAD_INPUT
 
         if args.ranges:
@@ -345,7 +357,7 @@ def run_pipeline(
             id_start, id_end = ranges[0][0], max(end for _, end in ranges)
         papers = crawler.select_papers(paths.discovery, id_start, id_end, args.limit)
         if not papers:
-            print("LOI: khong co bai nao trong dai ID.", file=sys.stderr)
+            sys.stderr.write("LOI: khong co bai nao trong dai ID.\n")
             return EXIT_BAD_INPUT
         logger.info(_eta_line(papers, args.delay))
 
@@ -367,7 +379,9 @@ def run_pipeline(
         def on_s2_result(result: s2_api.CrawlResult, seconds: float) -> None:
             # Bài skipped (đã xong ở lần chạy trước) không tốn mạng: không đưa vào trung bình.
             if not result.status.startswith("skipped"):
-                prof.record_paper(result.arxiv_id, seconds, result.n_refs, result.n_refs_co_arxiv_id)
+                prof.record_paper(
+                    result.arxiv_id, seconds, result.n_refs, result.n_refs_co_arxiv_id
+                )
 
         def crawl_arxiv() -> dict:
             return crawler.run(
@@ -399,12 +413,14 @@ def run_pipeline(
                     thread.join(timeout=1.0)  # timeout để Ctrl+C vẫn ngắt được
         except KeyboardInterrupt:
             interrupted = True
-            print("\nDang dung: cho request dang chay xong va trich xuat not cac goi da tai...")
+            logger.info(
+                "\nDang dung: cho request dang chay xong va trich xuat not cac goi da tai..."
+            )
             stop_event.set()  # luồng arXiv ngừng tải version mới, xử lý nốt hàng đợi rồi thoát
             for thread in threads:
                 if thread.name == "arxiv":
                     thread.join(timeout=STOP_JOIN_S)
-            print("Da dung theo yeu cau. Chay lai CUNG LENH de tiep tuc.")
+            logger.info("Da dung theo yeu cau. Chay lai CUNG LENH de tiep tuc.")
 
     wall = time.monotonic() - wall_start
     crawl_summary = stages["arxiv"].value
@@ -436,20 +452,37 @@ def run_pipeline(
 
 def _print_report(stats: dict, paths: Paths, name: str) -> None:
     prof, pipe, s2 = stats["profile"], stats["pipeline"], stats["s2"]
-    print("\n=== TONG KET M1 ===")
-    print(f"Bai: {stats['n_papers']} | wall end-to-end: {pipe['wall_seconds']}s "
-          f"(tiet kiem nho chay song song: {pipe['seconds_saved_by_overlap']}s)")
+    logger.info("\n=== TONG KET M1 ===")
+    logger.info(
+        "Bai: %s | wall end-to-end: %ss (tiet kiem nho chay song song: %ss)",
+        stats["n_papers"],
+        pipe["wall_seconds"],
+        pipe["seconds_saved_by_overlap"],
+    )
     if stats["crawl"]:
-        print(f"arXiv: {stats['crawl']['by_status']} | ti le version ok: "
-              f"{stats['crawl_rates'].get('version_ok_rate')}")
-    print(f"S2: {s2['statuses']} | ref TB/bai: {s2['avg_refs_per_paper']} | "
-          f"ti le ref co arXiv ID: {s2['arxiv_id_rate']}")
-    print(f"RAM dinh/TB: {prof['peak_ram_mb']:.0f}/{prof['avg_ram_mb']:.0f} MB "
-          f"(dinh toan he thong gom discovery.py tu do: {pipe['peak_ram_mb_system']:.0f} MB) | "
-          f"dia max/cuoi: {prof['max_disk_mb']}/{prof['final_disk_mb']} MB")
+        logger.info(
+            "arXiv: %s | ti le version ok: %s",
+            stats["crawl"]["by_status"],
+            stats["crawl_rates"].get("version_ok_rate"),
+        )
+    logger.info(
+        "S2: %s | ref TB/bai: %s | ti le ref co arXiv ID: %s",
+        s2["statuses"],
+        s2["avg_refs_per_paper"],
+        s2["arxiv_id_rate"],
+    )
+    logger.info(
+        "RAM dinh/TB: %.0f/%.0f MB (dinh toan he thong gom discovery.py tu do: %.0f MB) | dia max/cuoi: %s/%s MB",
+        prof["peak_ram_mb"],
+        prof["avg_ram_mb"],
+        pipe["peak_ram_mb_system"],
+        prof["max_disk_mb"],
+        prof["final_disk_mb"],
+    )
     for name_, error in pipe["errors"].items():
-        print(f"LOI luong {name_}: {error}")
-    print(f"Bao cao: {paths.report('summary_stats', name)}")
+        logger.info("LOI luong %s: %s", name_, error)
+    logger.info("Bao cao: %s", paths.report("summary_stats", name))
+
 
 def _write_failure_reports(
     paths: Paths,
@@ -474,15 +507,17 @@ def _write_failure_reports(
         state = crawler.load_log_state(log_path)
         for (aid, v), r in sorted(state.items()):
             if r.get("status") in (crawler.STATUS_ERROR, crawler.STATUS_BLOCKED):
-                crawl_failures.append({
-                    "arxiv_id": aid,
-                    "version": v,
-                    "status": r["status"],
-                    "reason": r.get("reason"),
-                    "url": r.get("url"),
-                    "attempts": r.get("attempts"),
-                    "seconds": r.get("seconds"),
-                })
+                crawl_failures.append(
+                    {
+                        "arxiv_id": aid,
+                        "version": v,
+                        "status": r["status"],
+                        "reason": r.get("reason"),
+                        "url": r.get("url"),
+                        "attempts": r.get("attempts"),
+                        "seconds": r.get("seconds"),
+                    }
+                )
 
     # --- S2 failures ---
     # failed: lấy từ lần chạy này; not_found: đọc từ file đánh dấu để vẫn đủ sau Resume/auto-skip.
@@ -521,14 +556,17 @@ def _write_failure_reports(
     if crawl_failures:
         logger.warning(
             "%d version crawl fail -> xem %s",
-            len(crawl_failures), paths.report("crawl_failures", name),
+            len(crawl_failures),
+            paths.report("crawl_failures", name),
         )
     if s2_failures:
         n_not_found = sum(1 for f in s2_failures if f["status"] == "not_found")
         n_failed = len(s2_failures) - n_not_found
         logger.warning(
             "%d bai S2 thieu refs (%d not_found + %d failed) -> xem %s",
-            len(s2_failures), n_not_found, n_failed,
+            len(s2_failures),
+            n_not_found,
+            n_failed,
             paths.report("s2_failures", name),
         )
 
@@ -549,7 +587,11 @@ def build_parser() -> argparse.ArgumentParser:
     add("--id_start", help="ID day du dau dai, VD 2506.00788")
     add("--id_end", help="ID day du cuoi dai, VD 2506.05787")
     add("--ranges", type=Path, help="File nhieu dai ID (thay --id_start/--id_end)")
-    add("--contact", default=None, help=f"Email User-Agent (hoac bien moi truong {crawler.CONTACT_ENV})")
+    add(
+        "--contact",
+        default=None,
+        help=f"Email User-Agent (hoac bien moi truong {crawler.CONTACT_ENV})",
+    )
     add("--kaggle_json", type=Path, help="File snapshot Kaggle (can khi chay discovery)")
     add("--total_ids", type=int, default=5000)
     add("--config", type=Path, default=Path("configs/config.yaml"))
@@ -560,8 +602,12 @@ def build_parser() -> argparse.ArgumentParser:
     add("--max_disk_gb", type=float, default=None, help="Dung khi thu muc output vuot nguong (GB)")
     add("--max_consecutive_errors", type=int, default=10)
     add("--s2_batch", type=int, default=100, help="So bai moi lo POST /paper/batch cua S2")
-    add("--sources_root", type=Path, default=None,
-        help="Thu muc goc cua spool (mac dinh <data_root>/../sources => data/sources/<name>)")
+    add(
+        "--sources_root",
+        type=Path,
+        default=None,
+        help="Thu muc goc cua spool (mac dinh <data_root>/../sources => data/sources/<name>)",
+    )
     add("--skip_discovery", action="store_true", help="Dung file discovery co san")
     add("--skip_crawl", action="store_true", help="Khong tai arXiv")
     add("--skip_s2", action="store_true", help="Khong goi Semantic Scholar")
@@ -605,17 +651,17 @@ def main(argv: list[str] | None = None) -> int:
     contact = args.contact or os.environ.get(crawler.CONTACT_ENV)
     problem = _validate(args, contact)
     if problem:
-        print(f"LOI: {problem}", file=sys.stderr)
+        sys.stderr.write(f"LOI: {problem}\n")
         return EXIT_BAD_INPUT
     if not args.skip_s2 and not os.environ.get("S2_API_KEY"):
         logger.warning("Chua co S2_API_KEY: S2 se bi gioi han chung va de gap 429")
     try:
         return run_pipeline(args, contact)
     except DiscoveryFailedError as exc:
-        print(f"LOI: {exc}", file=sys.stderr)
+        sys.stderr.write(f"LOI: {exc}\n")
         return EXIT_DISCOVERY
     except ValueError as exc:
-        print(f"LOI du lieu: {exc}", file=sys.stderr)
+        sys.stderr.write(f"LOI du lieu: {exc}\n")
         return EXIT_BAD_INPUT
 
 

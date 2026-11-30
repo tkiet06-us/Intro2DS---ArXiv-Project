@@ -53,6 +53,7 @@ Thông điệp in ra màn hình cố ý viết KHÔNG DẤU để console Window
 """
 
 import argparse
+import contextlib
 import json
 import logging
 import math
@@ -144,7 +145,9 @@ DEFAULT_MAX_SPOOL_GB = 2.0
 API_URL = "https://export.arxiv.org/api/query?id_list={ids}&max_results={n}"
 API_BATCH = 100  # số ID mỗi request
 _ATOM_NS = "{http://www.w3.org/2005/Atom}"
-_ATOM_ID = re.compile(r"/abs/(?P<id>.+?)v(?P<n>\d+)\s*$")  # <id>http://arxiv.org/abs/2506.00788v3</id>
+_ATOM_ID = re.compile(
+    r"/abs/(?P<id>.+?)v(?P<n>\d+)\s*$"
+)  # <id>http://arxiv.org/abs/2506.00788v3</id>
 _FULL_ID = re.compile(r"^(?P<prefix>\d{4})\.(?P<number>\d{4,5})$")
 
 # STATUS_OK / STATUS_EMPTY / STATUS_ERROR import từ extractor.py (error: lỗi tạm thời như mạng,
@@ -269,8 +272,11 @@ def build_metadata(row: dict) -> dict:
         authors = list(authors)
     else:
         # list("John Doe") sẽ ra ['J', 'o', 'h', ...] mà schema Paper vẫn chấp nhận: bọc lại.
-        logger.warning("%s: authors khong phai list (%s), boc thanh list 1 phan tu",
-                       row.get("arxiv_id"), type(authors).__name__)
+        logger.warning(
+            "%s: authors khong phai list (%s), boc thanh list 1 phan tu",
+            row.get("arxiv_id"),
+            type(authors).__name__,
+        )
         authors = [str(authors)]
     metadata = {
         "arxiv_id": row["arxiv_id"],
@@ -322,9 +328,7 @@ def select_papers(
     return rows[:limit] if limit else rows
 
 
-def find_ids_not_in_discovery(
-    papers: list[dict], id_start: str, id_end: str
-) -> list[str] | None:
+def find_ids_not_in_discovery(papers: list[dict], id_start: str, id_end: str) -> list[str] | None:
     """[Review #3] ID nằm trong dải được giao nhưng discovery không có (``select_papers`` bỏ qua).
 
     Chỉ tính được khi hai đầu dải cùng tháng (``YYMM``) và cùng độ rộng số thứ tự, vì khi đó
@@ -367,8 +371,11 @@ def add_coverage(
     summary["ids_not_in_discovery"] = missing
     summary["ids_not_in_discovery_count"] = None if missing is None else len(missing)
     if missing is None:
-        logger.info("Khong tinh duoc do phu so voi dai %s -> %s (limit hoac dai nhieu thang)",
-                    id_start, id_end)
+        logger.info(
+            "Khong tinh duoc do phu so voi dai %s -> %s (limit hoac dai nhieu thang)",
+            id_start,
+            id_end,
+        )
         return
     if missing:
         logger.warning(
@@ -610,7 +617,9 @@ def summarize(
     }
 
 
-_LOG_LOCK = threading.Lock()  # mọi dòng crawl_log.jsonl (lỗi tải lẫn kết quả trích xuất) đi qua khóa này
+_LOG_LOCK = (
+    threading.Lock()
+)  # mọi dòng crawl_log.jsonl (lỗi tải lẫn kết quả trích xuất) đi qua khóa này
 _SPOOL_SUFFIXES = (".meta.json", ".src", ".part")
 
 
@@ -776,7 +785,9 @@ def extract_version(job: Spooled) -> dict:
     if meta.get("body_skipped"):
         record["body_skipped"] = True
     _append_log(job.log_path, record)
-    if job.src is not None:  # log đã ghi xong mới xóa gói: bị ngắt ở giữa thì lần sau trích xuất lại
+    if (
+        job.src is not None
+    ):  # log đã ghi xong mới xóa gói: bị ngắt ở giữa thì lần sau trích xuất lại
         job.src.unlink(missing_ok=True)
         meta_path(job.src).unlink(missing_ok=True)
     return record
@@ -825,9 +836,7 @@ class ExtractPipeline:
         self._max_pending = 2 * self._workers
         self._max_spool_bytes = max_spool_bytes
         self._pending: deque[tuple[Spooled, Future]] = deque()
-        self._executor = ThreadPoolExecutor(
-            max_workers=self._workers, thread_name_prefix="extract"
-        )
+        self._executor = ThreadPoolExecutor(max_workers=self._workers, thread_name_prefix="extract")
 
     def submit(self, job: Spooled) -> None:
         """Đưa một version vào hàng đợi; chờ (backpressure) nếu hàng đợi hoặc spool đang đầy."""
@@ -992,9 +1001,7 @@ def _recover_spool(
         row, version = wanted[stem]
         folder = out_dir / to_folder_name(row["arxiv_id"])
         previous = state.get((row["arxiv_id"], version), {})
-        finished = (
-            previous.get("status") in TERMINAL_STATUSES and (folder / f"v{version}").is_dir()
-        )
+        finished = previous.get("status") in TERMINAL_STATUSES and (folder / f"v{version}").is_dir()
         src = spool_dir / f"{stem}.src"
         if finished:
             path.unlink(missing_ok=True)
@@ -1241,10 +1248,8 @@ def run(
         pipeline.flush()
     finally:
         pipeline.close()  # Ctrl+C/lỗi: vẫn trích xuất nốt những gói đã tải rồi mới thoát
-    try:
+    with contextlib.suppress(OSError):
         spool_dir.rmdir()  # chỉ xóa được khi rỗng; còn file .part thì để lại cho lần sau
-    except OSError:
-        pass
     summary = summarize(state, papers, out_dir, time.monotonic() - started)
     summary["exit_code"] = 1 if summary["by_status"].get(STATUS_ERROR) else 0
     summary["n_versions_from_api"] = from_api
@@ -1522,30 +1527,27 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.delay < MIN_DELAY_S:
-        print(f"LOI: --delay phai >= {MIN_DELAY_S} giay (quy dinh arXiv).", file=sys.stderr)
+        sys.stderr.write(f"LOI: --delay phai >= {MIN_DELAY_S} giay (quy dinh arXiv).\n")
         return 2
     if args.max_disk_gb is not None and args.max_disk_gb <= 0:
-        print("LOI: --max_disk_gb phai > 0.", file=sys.stderr)
+        sys.stderr.write("LOI: --max_disk_gb phai > 0.\n")
         return 2
     if args.limit is not None and args.limit < 10:
         # select_papers lay N bai dau theo ID; cac bai lien nhau co the toan PDF-only.
-        print(
-            f"CANH BAO: --limit {args.limit} chi lay {args.limit} bai dau theo ID, co the toan bai "
-            "khong co TeX nen smoke test khong dai dien. Nen dung --limit >= 10.",
-            file=sys.stderr,
+        sys.stderr.write(
+            f"CANH BAO: --limit {args.limit} chi lay {args.limit} bai dau theo ID, co the toan bai khong co TeX nen smoke test khong dai dien. Nen dung --limit >= 10.\n"
         )
     if not args.contact:
-        print(
-            f"LOI: can --contact (hoac bien moi truong {CONTACT_ENV}) cho User-Agent.",
-            file=sys.stderr,
+        sys.stderr.write(
+            f"LOI: can --contact (hoac bien moi truong {CONTACT_ENV}) cho User-Agent.\n"
         )
         return 2
     if not args.discovery.exists():
-        print(f"LOI: khong thay file discovery: {args.discovery}", file=sys.stderr)
+        sys.stderr.write(f"LOI: khong thay file discovery: {args.discovery}\n")
         return 2
     papers = select_papers(args.discovery, args.id_start, args.id_end, args.limit)
     if not papers:
-        print("LOI: khong co bai nao trong dai ID da cho.", file=sys.stderr)
+        sys.stderr.write("LOI: khong co bai nao trong dai ID da cho.\n")
         return 2
     settings = CrawlerSettings.from_config(args.config)
     fetcher = settings.make_fetcher(args.contact, args.delay)
@@ -1565,29 +1567,39 @@ def main(argv: list[str] | None = None) -> int:
             max_spool_gb=settings.max_spool_gb,
         )
     except ValueError as exc:  # [Review #3] thieu n_versions: dung truoc khi tai gi
-        print(f"LOI du lieu discovery: {exc}", file=sys.stderr)
+        sys.stderr.write(f"LOI du lieu discovery: {exc}\n")
         return 2
     except CrawlBlockedError as exc:
-        print(f"\nBI CHAN: {exc}. DUNG NGAY. Cho vai gio, kiem tra User-Agent/delay roi chay lai.")
+        logger.info(
+            "\nBI CHAN: %s. DUNG NGAY. Cho vai gio, kiem tra User-Agent/delay roi chay lai.", exc
+        )
         return 3
     except DiskLimitError as exc:
-        print(f"\nDAY DIA: {exc}. Don/chuyen du lieu hoac tang --max_disk_gb roi chay lai CUNG LENH.")
+        logger.info(
+            "\nDAY DIA: %s. Don/chuyen du lieu hoac tang --max_disk_gb roi chay lai CUNG LENH.", exc
+        )
         return 5
     except CrawlAbortedError as exc:
-        print(f"\nDUNG: {exc}. Kiem tra mang roi chay lai CUNG LENH de tiep tuc.")
+        logger.info("\nDUNG: %s. Kiem tra mang roi chay lai CUNG LENH de tiep tuc.", exc)
         return 4
     except KeyboardInterrupt:
-        print("\nDa dung theo yeu cau. Chay lai CUNG LENH de tiep tuc.")
+        logger.info("\nDa dung theo yeu cau. Chay lai CUNG LENH de tiep tuc.")
         return 1
     add_coverage(summary, papers, args.id_start, args.id_end, args.limit)
     write_json(args.out / SUMMARY_NAME, summary)
-    print(json.dumps(_printable(summary), indent=2, ensure_ascii=False))
+    logger.info("%s", json.dumps(_printable(summary), indent=2, ensure_ascii=False))
     missing_ids = summary.get("ids_not_in_discovery")
     if missing_ids:
-        print(f"CANH BAO: {len(missing_ids)} ID trong dai khong co trong discovery (VD: "
-              f"{', '.join(missing_ids[:5])}); day du trong {SUMMARY_NAME}")
-    print(
-        f"Tong ket ghi o {args.out / SUMMARY_NAME} (lan chay nay {time.monotonic() - started:.0f}s)"
+        logger.warning(
+            "CANH BAO: %s ID trong dai khong co trong discovery (VD: %s); day du trong %s",
+            len(missing_ids),
+            ", ".join(missing_ids[:5]),
+            SUMMARY_NAME,
+        )
+    logger.info(
+        "Tong ket ghi o %s (lan chay nay %.0fs)",
+        args.out / SUMMARY_NAME,
+        time.monotonic() - started,
     )
     return int(summary["exit_code"])
 

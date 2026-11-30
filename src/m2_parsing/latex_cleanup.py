@@ -25,6 +25,7 @@ Cách làm: MỘT regex duy nhất quét văn bản từ trái sang phải. Các
 comment, toán, escape như ``\\%`` ``\\$`` ``\\\\``) được nhận diện trước nên lệnh định dạng nằm
 bên trong chúng không bị xóa nhầm. Không dùng thư viện LaTeX ngoài (Mục 1.3: chỉ regex).
 """
+
 import logging
 import re
 from collections.abc import Callable
@@ -61,8 +62,10 @@ _FLOAT_ENVS = r"(?:figure|table|sidewaysfigure|sidewaystable)\*?"
 _NAME_END = r"(?![A-Za-z@])"  # \bf không được khớp \bfseries hay \bfnew
 _SP = r"[ \t]*"  # TeX nuốt khoảng trắng sau control word nên ta cũng nuốt theo
 
+
 def _names(names: tuple[str, ...]) -> str:
     return "|".join(names)
+
 
 # Lệnh xóa hẳn (thay bằng chuỗi rỗng).
 _R_SWITCH = rf"\\(?:{_names(_FONT_SWITCHES + _SIZE_SWITCHES + _LAYOUT_SWITCHES)}){_NAME_END}{_SP}"
@@ -86,33 +89,27 @@ _TOKEN_RE = re.compile(
             rf"(?P<verbatim>\\begin\{{(?P<vb_name>{_ENV_VERBATIM})\}}.*?\\end\{{(?P=vb_name)\}})",
             r"(?P<iffalse>\\iffalse\b.*?\\fi\b)",
             rf"(?P<mathenv>\\begin\{{(?P<me_name>(?:{_ENV_MATH})\*?)\}}.*?\\end\{{(?P=me_name)\}})",
-
             # --- Vùng BẢO VỆ nội dòng (URL, Code) chứa ký tự đặc biệt như % ---
             r"(?P<verb>\\verb\*?(?P<vdelim>[^a-zA-Z0-9]).*?(?P=vdelim))",
             r"(?P<url>\\(?:url|path)\{[^{}\n]*\})",
             r"(?P<href>\\href\{[^{}\n]*\}\{[^{}\n]*\})",
             r"(?P<inlinecode>\\lstinline(?:\[[^\]\n]*\])?(?:\{[^{}\n]*\}|(?P<cdelim1>[^a-zA-Z0-9{]).*?(?P=cdelim1))|\\mintinline(?:\[[^\]\n]*\])?\{[^{}\n]*\}(?:\{[^{}\n]*\}|(?P<cdelim2>[^a-zA-Z0-9{]).*?(?P=cdelim2)))",
-
             # --- Toán khối/nội dòng cần CHUẨN HÓA ---
             r"(?P<dollars>\$\$(?P<dd_body>.*?)\$\$)",
             r"(?P<bracket>\\\[(?P<br_body>.*?)\\\])",
             r"(?P<paren>\\\((?P<pa_body>.*?)\\\))",
             r"(?P<mathbegin>\\begin\{math\}(?P<mb_body>.*?)\\end\{math\})",
-
             # --- Escape: phải đứng TRƯỚC các mảnh dùng \ hoặc $ hoặc % ---
             r"(?P<linebreak>\\\\\*?(?:\[[^\]\n]*\])?)",
             r"(?P<escape>\\[%$&#_{}])",
-            
             # --- Comment ---
             r"(?P<comment>%[^\n]*(?:\n[ \t]*)?)",  # TeX: % nuốt cả xuống dòng + thụt đầu dòng sau
             r"(?P<inline>\$(?:[^$\\\n]|\\.|\n(?![ \t]*\n))+\$)",  # $..$ không vượt qua dòng trống
-
             # --- Dọn định dạng ---
             rf"(?P<float>(?P<fl_begin>\\begin\{{{_FLOAT_ENVS}\}}){_SP}\[[!htbpHT]*\])",
             rf"(?P<fmtline>^[ \t]*{_R_ANY}+(?:\n|\Z))",  # dòng chỉ chứa lệnh định dạng: xóa cả dòng
             rf"(?P<spacing>{_R_SPACING})",
             rf"(?P<fmt>{_R_SWITCH}|{_R_RULE})",
-
             # --- Dọn khoảng trắng ---
             r"(?P<trailing>[ \t]+(?=\n|\Z))",
             r"(?P<blank>\n(?:[ \t]*\n){2,})",  # 3+ xuống dòng liên tiếp -> 1 dòng trống
@@ -124,10 +121,21 @@ _TOKEN_RE = re.compile(
 
 # Các môi trường cần cân bằng \begin/\end; chỉ để CẢNH BÁO (Mục 7.2: không được crash).
 _BALANCE_ENVS = ("figure", "table", "tabular", "equation", "align", "itemize", "thebibliography")
-_KEEP = frozenset({
-    "verbatim", "iffalse", "mathenv", "linebreak", "escape", "inline",
-    "verb", "url", "href", "inlinecode"
-})
+_KEEP = frozenset(
+    {
+        "verbatim",
+        "iffalse",
+        "mathenv",
+        "linebreak",
+        "escape",
+        "inline",
+        "verb",
+        "url",
+        "href",
+        "inlinecode",
+    }
+)
+
 
 def _display_to_equation(body: str) -> str | None:
     """Gói thân công thức khối vào môi trường ``equation`` (Mục 5.2).
@@ -146,8 +154,10 @@ def _display_to_equation(body: str) -> str | None:
         return None
     return f"\\begin{{equation}} {body} \\end{{equation}}"
 
+
 def _make_replacer(strip_comments: bool, math_only: bool = False) -> Callable[[re.Match[str]], str]:
     """Tạo hàm thay thế cho ``_TOKEN_RE.sub``, quyết định số phận từng loại token."""
+
     def replace(match: re.Match[str]) -> str:
         kind = match.lastgroup
         text = match.group(0)
@@ -166,7 +176,7 @@ def _make_replacer(strip_comments: bool, math_only: bool = False) -> Callable[[r
         if kind in ("paren", "mathbegin"):
             body = match.group("pa_body" if kind == "paren" else "mb_body").strip()
             return f"${body}$" if body else text
-            
+
         # Nếu chỉ chạy normalize_math, trả về nguyên văn mọi định dạng
         if math_only:
             return text
@@ -183,7 +193,9 @@ def _make_replacer(strip_comments: bool, math_only: bool = False) -> Callable[[r
             return " "
 
         return text  # không tới được; giữ nguyên cho an toàn
+
     return replace
+
 
 def _warn_unbalanced(text: str) -> None:
     """Ghi cảnh báo khi số ``\\begin`` và ``\\end`` của một môi trường không khớp."""
@@ -195,9 +207,10 @@ def _warn_unbalanced(text: str) -> None:
     if text.count("$$") % 2:
         logger.warning("Số lượng '$$' lẻ: có thể có công thức khối thiếu thẻ đóng")
 
+
 def normalize_math(text: str) -> str:
     """Chuẩn hóa riêng các công thức toán khối và nội dòng.
-    
+
     Hàm này được cung cấp để tương thích ngược với API đã định nghĩa. Nó chỉ can thiệp
     vào các tag liên quan đến toán và giữ nguyên toàn bộ định dạng, comment khác.
     """
@@ -206,6 +219,7 @@ def normalize_math(text: str) -> str:
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
     replacer = _make_replacer(strip_comments=False, math_only=True)
     return _TOKEN_RE.sub(replacer, cleaned)
+
 
 def cleanup_latex(text: str, *, strip_comments: bool = True) -> str:
     """Làm sạch chuỗi LaTeX đã gộp: xóa định dạng thừa, chuẩn hóa toán, dọn khoảng trắng.
@@ -218,7 +232,7 @@ def cleanup_latex(text: str, *, strip_comments: bool = True) -> str:
         return text
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
     replacer = _make_replacer(strip_comments)
-    
+
     # Một lượt có thể sinh ra khoảng trắng mới (vd xóa cả dòng làm hai dòng trống dính nhau),
     # nên lặp tới khi ổn định; lượt đầu xử lý hầu hết, lượt sau chỉ dọn phần dư.
     for _ in range(5):
@@ -226,6 +240,6 @@ def cleanup_latex(text: str, *, strip_comments: bool = True) -> str:
         if new == cleaned:
             break
         cleaned = new
-        
+
     _warn_unbalanced(cleaned)
     return cleaned

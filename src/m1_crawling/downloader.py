@@ -537,9 +537,7 @@ class PoliteFetcher:
             result.body = bytes(sink.buffer)
         return result
 
-    def download(
-        self, url: str, dest: Path, max_total_seconds: float | None = 3600
-    ) -> FetchResult:
+    def download(self, url: str, dest: Path, max_total_seconds: float | None = 3600) -> FetchResult:
         """Tải một URL thẳng xuống đĩa, không giữ body trong RAM.
 
         Ghi vào ``part_path(dest)``; đủ file thì ghi ``meta_path(dest)`` rồi mới đổi tên thành

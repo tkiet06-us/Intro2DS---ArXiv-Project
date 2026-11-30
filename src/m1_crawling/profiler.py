@@ -201,7 +201,10 @@ class Profiler:
         if n_refs:
             logger.info(
                 "Đã đo %s: %.2fs, %d refs (%d có arXiv ID)",
-                arxiv_id, seconds, n_refs, n_refs_co_arxiv_id,
+                arxiv_id,
+                seconds,
+                n_refs,
+                n_refs_co_arxiv_id,
             )
         else:
             logger.info("Đã đo %s: %.2fs", arxiv_id, seconds)

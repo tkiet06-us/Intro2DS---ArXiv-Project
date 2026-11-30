@@ -109,7 +109,9 @@ _AMSREFS_BIB_RE = re.compile(
 # ---------------------------------------------------------------------------
 # Tiện ích cú pháp
 # ---------------------------------------------------------------------------
-def _read_delimited(text: str, start: int, open_char: str = "{", close_char: str = "}") -> tuple[str, int]:
+def _read_delimited(
+    text: str, start: int, open_char: str = "{", close_char: str = "}"
+) -> tuple[str, int]:
     """Đọc nội dung giữa cặp ngoặc, tính cả ngoặc lồng nhau.
 
     Args:
@@ -303,6 +305,7 @@ def _deduplicate_entries(entries: list[dict]) -> list[dict]:
                 unique_entries.append(entry)
     return unique_entries
 
+
 # ---------------------------------------------------------------------------
 # Trích xuất từng trường
 # ---------------------------------------------------------------------------
@@ -428,7 +431,11 @@ def _find_emphasis(raw: str) -> tuple[str, int, int] | None:
 def _author_key(name: str) -> str:
     """Lấy khóa so khớp tác giả: họ nếu có dạng ``Họ, Tên``, ngược lại token cuối."""
     cleaned = _latex_to_text(name)
-    part = cleaned.split(",", 1)[0] if "," in cleaned else (cleaned.split()[-1] if cleaned.split() else "")
+    part = (
+        cleaned.split(",", 1)[0]
+        if "," in cleaned
+        else (cleaned.split()[-1] if cleaned.split() else "")
+    )
     return re.sub(r"[^\w]+", "", part.casefold(), flags=re.UNICODE)
 
 
@@ -437,17 +444,22 @@ def _authors_from_text(text: str) -> list[str]:
     if not text:
         return []
     text = re.sub(r"[,;]?\s*\bet\s+al\.?", "", text, flags=re.IGNORECASE)
-    parts = [p for p in re.split(r"\s+\band\b\s+|\s*&\s*|\s*;\s*", text, flags=re.IGNORECASE) if p.strip(" ,")]
+    parts = [
+        p
+        for p in re.split(r"\s+\band\b\s+|\s*&\s*|\s*;\s*", text, flags=re.IGNORECASE)
+        if p.strip(" ,")
+    ]
     out: list[str] = []
     for part in parts:
         tokens = [t.strip() for t in part.split(",") if t.strip()]
-        if len(tokens) > 1 and all(" " in t for t in tokens):   # "J. Smith, A. Doe"
+        if len(tokens) > 1 and all(" " in t for t in tokens):  # "J. Smith, A. Doe"
             out.extend(tokens)
-        elif len(tokens) >= 4 and len(tokens) % 2 == 0:          # "Smith, J., Doe, A."
-            out.extend(f"{tokens[i]}, {tokens[i+1]}" for i in range(0, len(tokens), 2))
+        elif len(tokens) >= 4 and len(tokens) % 2 == 0:  # "Smith, J., Doe, A."
+            out.extend(f"{tokens[i]}, {tokens[i + 1]}" for i in range(0, len(tokens), 2))
         else:
             out.append(part)
     return [a for a in map(_tidy_author, out) if a]
+
 
 def _tidy_author(name: str) -> str:
     name = name.strip(" ,;")
@@ -485,7 +497,7 @@ def _split_plain(raw: str) -> tuple[str, str, str]:
     parts = re.split(r"(?<![\s.][A-Z])(?<=[a-z0-9\)])\.\s+", raw)
     if len(parts) >= 3:  # "A. Author. Title. Journal, 2020."
         return parts[0], parts[1], " ".join(parts[2:])
-    
+
     if len(parts) == 2:  # cắt tại chữ viết tắt cuối cùng của danh sách tác giả
         m = re.match(r"^(.*\b[A-Z]\.)\s+(\S.*)$", parts[0], re.DOTALL)
         if m:
@@ -518,7 +530,20 @@ def _is_valid_title(
     if re.match(r"^(?:https?://|www\.|doi\s*:|10\.\d{4,9}/)", t, re.IGNORECASE):
         return False
     # Từ viết tắt tập san/trang/thể loại
-    if t.lower() in {"pp", "p", "page", "pages", "vol", "volume", "no", "number", "ibid", "al", "et al", "others"}:
+    if t.lower() in {
+        "pp",
+        "p",
+        "page",
+        "pages",
+        "vol",
+        "volume",
+        "no",
+        "number",
+        "ibid",
+        "al",
+        "et al",
+        "others",
+    }:
         return False
     # Trùng lặp với tác giả
     if authors:
@@ -562,7 +587,9 @@ def _parse_entry(citation_key: str, raw_text: str, entry_type: str = "misc") -> 
         title = _latex_to_text(quoted.group("title")) or None
         authors_prefix = raw_text[: quoted.start()]
         suffix = raw_text[quoted.end() :]
-    elif not bibinfo.get("title") and (bibinfo.get("journal") or bibinfo.get("volume") or bibinfo.get("pages")):
+    elif not bibinfo.get("title") and (
+        bibinfo.get("journal") or bibinfo.get("volume") or bibinfo.get("pages")
+    ):
         # REVTeX / APS style: có \bibinfo journal/volume/pages nhưng cố ý không có title
         title = None
         authors_prefix = bibinfo.get("author", "")
@@ -761,6 +788,7 @@ def extract_cited_keys(latex: str) -> set[str]:
                 keys.add(k)
     return keys
 
+
 def _strip_bib_comments(body: str) -> str:
     out: list[str] = []
     depth = 0
@@ -787,6 +815,7 @@ def _strip_bib_comments(body: str) -> str:
         i += 1
     return "".join(out)
 
+
 def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> list[dict]:
     """Đọc một file ``.bib`` và trả về danh sách entry đã chuẩn hóa.
 
@@ -807,7 +836,11 @@ def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> lis
         if entry_type in {"comment", "string", "preamble"}:
             continue
         key = match.group("key").strip()
-        if filter_keys is not None and key not in filter_keys and key.casefold() not in filter_keys_lower:
+        if (
+            filter_keys is not None
+            and key not in filter_keys
+            and key.casefold() not in filter_keys_lower
+        ):
             continue
         open_char = match.group("open")
         close_char = "}" if open_char == "{" else ")"
@@ -988,7 +1021,9 @@ def format_bibtex_entry(entry: dict, fallback_key: str = "cite1") -> str:
         ("url", entry.get("url")),
     )
     body = ",\n".join(
-        f"  {name} = {{{_escape_bib_value(value)}}}" for name, value in fields if value not in (None, "")
+        f"  {name} = {{{_escape_bib_value(value)}}}"
+        for name, value in fields
+        if value not in (None, "")
     )
     return f"@{entry_type}{{{key},\n{body}\n}}\n"
 
@@ -1003,10 +1038,13 @@ def write_bibtex(entries: list[dict], path: str | Path) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     text = "".join(
-        format_bibtex_entry(entry, fallback_key=f"cite{index + 1}") for index, entry in enumerate(entries)
+        format_bibtex_entry(entry, fallback_key=f"cite{index + 1}")
+        for index, entry in enumerate(entries)
     )
 
-    descriptor, temp_name = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".tmp")
+    descriptor, temp_name = tempfile.mkstemp(
+        dir=target.parent, prefix=target.name + ".", suffix=".tmp"
+    )
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(text)

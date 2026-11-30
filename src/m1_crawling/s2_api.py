@@ -211,8 +211,11 @@ class S2Client:
             try:
                 if method == "POST":
                     response = self._session.post(
-                        url, params=params, headers=headers,
-                        json=json_body, timeout=self._settings.timeout,
+                        url,
+                        params=params,
+                        headers=headers,
+                        json=json_body,
+                        timeout=self._settings.timeout,
                     )
                 else:
                     response = self._session.get(
@@ -354,7 +357,6 @@ def fetch_references(arxiv_id: str, client: S2Client | None = None) -> list[S2Re
         offset = next_offset
 
 
-
 def fetch_references_batch(
     arxiv_ids: list[str],
     client: S2Client | None = None,
@@ -397,11 +399,9 @@ def fetch_references_batch(
 
         # Raise để caller đánh failed cả chunk và retry lần sau, thay vì lưu data có thể sai.
         if len(batch_resp) != len(chunk):
-            raise S2Error(
-                f"Batch trả {len(batch_resp)} phần tử, mong đợi {len(chunk)}"
-            )
+            raise S2Error(f"Batch trả {len(batch_resp)} phần tử, mong đợi {len(chunk)}")
 
-        for arxiv_id, item in zip(chunk, batch_resp):
+        for arxiv_id, item in zip(chunk, batch_resp, strict=False):
             if item is None:
                 # S2 không có bài này.
                 result[arxiv_id] = None
@@ -415,7 +415,8 @@ def fetch_references_batch(
             if len(raw_refs) >= S2_PAGE_SIZE:
                 logger.info(
                     "Bài %s có >= %d refs trong batch, fallback sang GET /references",
-                    arxiv_id, S2_PAGE_SIZE,
+                    arxiv_id,
+                    S2_PAGE_SIZE,
                 )
                 try:
                     full = fetch_references(arxiv_id, client)
@@ -669,7 +670,9 @@ def crawl_references_batch(
                     write_json(paper_dir / "references.json", by_arxiv)
                     logger.info(
                         "Xong reference %s: %d ref, %d có arXiv ID",
-                        arxiv_id, len(refs), len(by_arxiv),
+                        arxiv_id,
+                        len(refs),
+                        len(by_arxiv),
                     )
                     result = CrawlResult(
                         arxiv_id=arxiv_id,
@@ -687,6 +690,7 @@ def crawl_references_batch(
             on_result(result, api_seconds + (time.perf_counter() - started))
 
     return results
+
 
 def _is_done(root: Path, arxiv_id: str, not_found: set[str] | None = None) -> bool:
     """Kiểm tra bài đã xử lý xong chưa (dùng cho resume).
@@ -708,6 +712,7 @@ def _is_done(root: Path, arxiv_id: str, not_found: set[str] | None = None) -> bo
         # sẽ log và đánh failed riêng bài đó, các bài khác vẫn chạy.
         return False
     return target.exists() or (not_found is not None and arxiv_id in not_found)
+
 
 def run_s2_stage(
     arxiv_ids: Iterable[str],
@@ -746,10 +751,7 @@ def run_s2_stage(
 
     # Filter resume TRƯỚC khi chia chunk để pending rải rác gom được vào ít POST nhất.
     not_found = load_not_found(root) if resume else set()
-    if resume:
-        pending = [aid for aid in all_ids if not _is_done(root, aid, not_found)]
-    else:
-        pending = all_ids
+    pending = [aid for aid in all_ids if not _is_done(root, aid, not_found)] if resume else all_ids
 
     by_id: dict[str, CrawlResult] = {}
     for start in range(0, len(pending), batch_size):

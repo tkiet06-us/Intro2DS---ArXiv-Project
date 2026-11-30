@@ -71,19 +71,30 @@ def build_parser() -> argparse.ArgumentParser:
     add("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     add("--name", default=DEFAULT_NAME, help="Ten bo du lieu (dung chung cho ca hai stage)")
     add("--contact", default=None, help="Email User-Agent (hoac bien moi truong ARXIV_CONTACT)")
-    add("--kaggle_json", type=Path, default=None, help="Snapshot Kaggle (can khi M1 chay discovery)")
+    add(
+        "--kaggle_json", type=Path, default=None, help="Snapshot Kaggle (can khi M1 chay discovery)"
+    )
     add("--data_root", type=Path, default=Path("data/raw"), help="Thu muc goc du lieu M1")
     add("--processed_root", type=Path, default=Path("data/processed"), help="Thu muc xuat M2")
     add("--reports", type=Path, default=Path("reports"))
     add("--limit", type=int, default=None, help="Chi chay N bai dau (chay thu / benchmark)")
-    add("--skip_discovery", action="store_true", help="Bo qua discovery, dung file discovery_<name>.jsonl co san")
+    add(
+        "--skip_discovery",
+        action="store_true",
+        help="Bo qua discovery, dung file discovery_<name>.jsonl co san",
+    )
     add("--no_resume", action="store_true", help="Bo checkpoint, chay lai stage dang chay tu dau")
     add("--retry_failed", action="store_true", help="M2: khi resume, thu lai cac bai status failed")
     add("--no_worker", action="store_true", help="M2 xu ly bai ngay trong tien trinh chinh")
     # Các cờ hay dùng của M1 (hướng dẫn P3-02a) được chuyển tiếp nguyên vẹn xuống run_m1.
     add("--delay", type=float, default=None, help="M1: giay giua 2 request arXiv (>=3)")
     add("--max_disk_gb", type=float, default=None, help="M1: dung khi output vuot nguong (GB)")
-    add("--max_consecutive_errors", type=int, default=None, help="M1: so loi lien tiep truoc khi dung")
+    add(
+        "--max_consecutive_errors",
+        type=int,
+        default=None,
+        help="M1: so loi lien tiep truoc khi dung",
+    )
     add("--s2_batch", type=int, default=None, help="M1: so bai moi lo POST /paper/batch cua S2")
     add("--skip_crawl", action="store_true", help="M1: khong tai arXiv")
     add("--skip_s2", action="store_true", help="M1: khong goi Semantic Scholar")
@@ -308,7 +319,8 @@ def _dispatch(args: argparse.Namespace) -> int:
     sample_name = f"{args.name}_sample"
     logger.warning(
         "Stage 'all' chi de chay thu (toi da %d bai, ten '%s'), KHONG dung de benchmark.",
-        limit, sample_name,
+        limit,
+        sample_name,
     )
     m1_code = _run_m1(args, sample_name, limit)
     if m1_code not in _M1_CONTINUE_CODES:
