@@ -27,8 +27,8 @@ from src.m1_crawling.crawl import log as crawl_log
 from src.m1_crawling.crawl import loop as crawl_loop
 from src.m1_crawling.crawl import metadata as metadata
 from src.m1_crawling.crawl import settings as crawl_settings
-from src.m1_crawling.crawl import version as crawl_version
-from src.m1_crawling.crawl import versions as versions
+from src.m1_crawling.crawl import download_version as crawl_version
+from src.m1_crawling.crawl import n_versions as versions
 from src.m1_crawling.crawl.settings import CrawlAbortedError
 from src.m1_crawling.extract import stream as extract_stream
 from src.m1_crawling.extract import writer as version_writer

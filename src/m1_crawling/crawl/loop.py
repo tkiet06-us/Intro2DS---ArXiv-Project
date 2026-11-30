@@ -28,12 +28,12 @@ from src.m1_crawling.crawl.settings import (
     CrawlAbortedError,
     DiskLimitError,
 )
-from src.m1_crawling.crawl.version import (
+from src.m1_crawling.crawl.download_version import (
     crawl_version,
     recover_spool,
     write_metadata_once,
 )
-from src.m1_crawling.crawl.versions import resolve_n_versions
+from src.m1_crawling.crawl.n_versions import resolve_n_versions
 from src.m1_crawling.extract.extractor import (
     STATUS_ERROR,
 )
