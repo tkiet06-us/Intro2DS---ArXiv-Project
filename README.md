@@ -911,7 +911,9 @@ python -m src.main --id_start 2506.00788 --id_end 2506.05787
 ### 10.2 Chạy từng module (khi phát triển)
 
 ```bash
-python -m src.m3_matching.train        # huấn luyện + xuất predictions (P4-01)
+python -m src.m3_matching.split        # (tùy chọn) xem trước split.json từ file nhãn + config
+python -m src.m3_matching.train        # pipeline đóng gói cũ, cần data/labels/split.json
+python -m src.m3_matching.run_m3       # Milestone 3 trọn gói, xem mục 10.5
 ```
 
 ### 10.3 Thử nhanh với dữ liệu giả (không cần mạng)
@@ -928,6 +930,63 @@ pytest -q
 3. **Đợt 3 (Matching & Upload, 31/10 → 22/11):** gán nhãn thủ công (mỗi người ≥ 5 bài) → train mô hình → xuất 6 bảng Parquet tổng. Dùng script cắt (filter) 6 bảng này theo dải ID của từng người để tự nộp lên Hugging Face.
 
 > ⚠️ Chạy thật tốn thời gian (delay ≥ 3s/request × nhiều version × 5.000 bài/người). **Hãy chạy thử 5-10 bài trước**, rồi mới chạy cả dải.
+
+### 10.5 Chạy Milestone 3 – Reference Matching (một lệnh)
+
+**Đầu vào** (chỉ 3 thứ) và **cấu hình**:
+
+| Đầu vào | Mặc định | Ghi chú |
+|---|---|---|
+| Bảng `bibtex` | `data/processed/bibtex.parquet` (hoặc thư mục `bibtex/*.parquet`) | Chưa có Parquet: `--raw-dir data/raw/papers_all` đọc `refs.bib` từng bài |
+| Bảng `references` | `data/processed/references.parquet` | Hoặc `references.json` từng bài qua `--raw-dir` |
+| File gán nhãn | `data/labels/<id>.json` | Định dạng ở mục 13.3 |
+| Dải ID thành viên | `configs/config.yaml` → `m3_labeling.members` | Dùng để chia tập theo thành viên |
+
+```bash
+# Đủ dữ liệu (có Parquet, đủ nhãn manual)
+python -m src.m3_matching.run_m3 --processed-dir data/processed --labels data/labels --out-dir outputs/m3
+
+# Chưa xuất Parquet, mới có nhãn auto
+python -m src.m3_matching.run_m3 --raw-dir data/raw/papers_all --labels data/labels \
+    --out-dir outputs/m3 --allow-missing-manual --workers 2
+```
+
+| Tham số | Ý nghĩa (mặc định) |
+|---|---|
+| `--models` | Mô hình cần thử: `logreg lgbm lgbm_rank` (baseline luôn chạy) |
+| `--w-auto` | Trọng số nhãn auto của chính sách B (`0.1 0.3 0.5`); chính sách C luôn = 1.0 |
+| `--trees` | Số cây LightGBM (`300`) |
+| `--seed` | Seed cho split và mô hình (`42`) – cùng seed cho cùng kết quả |
+| `--lopo` | Thêm Leave-One-Publication-Out (chậm hơn khoảng 10 lần) |
+| `--allow-missing-manual` | Chưa đủ nhãn manual: bỏ qua lỗi thiếu manual, chọn mô hình theo Valid-auto |
+| `--strict` | Dừng nếu có lỗi dữ liệu nhãn (mặc định: cảnh báo và loại nhãn lỗi) |
+| `--workers`, `--cache-dir` | Số tiến trình dựng đặc trưng; thư mục cache tensor |
+| `--assignment` | (tùy chọn) `assignment.csv` để kiểm tra bài gán tay, không ảnh hưởng kết quả |
+| `--require-beat` | Dừng nếu không mô hình ML nào thắng Naive baseline trên Valid |
+| `--log-every` | Log tiến độ sau mỗi ngần ấy giây (`30`) |
+
+**Đầu ra** trong `--out-dir`:
+
+| File | Nội dung |
+|---|---|
+| `predictions.parquet` | Bảng nộp (9 cột, đã kiểm tra schema), một dòng cho mỗi entry của mọi bài Train/Valid/Test |
+| `run.log` | Log đầy đủ, có mốc thời gian từng bước và tiến độ định kỳ |
+| `config.json`, `metrics.json` | Tham số của lần chạy; mọi số liệu tổng hợp (thời gian từng bước, MRR Valid/Test...) |
+| `data_stats.csv` | Kích thước bảng, tỉ lệ thiếu từng cột, thống kê nhãn |
+| `split.json`, `split_summary.csv` | Bài nào thuộc tập nào; số bài theo thành viên × tập × nguồn nhãn |
+| `label_issues.csv`, `dropped_labels.csv` | Lỗi kiểm tra nhãn; các nhãn bị loại (khóa không có trong bảng, đáp án ngoài pool) |
+| `feature_stats.csv` | 17 đặc trưng trên Train: trung bình/trung vị cặp đúng và cặp sai, tỉ lệ NaN |
+| `policy_stats.csv` | Số nhóm, số cặp, trọng số, số nhóm bị che theo từng chính sách |
+| `ablation_valid.csv` | Mọi (mô hình, chính sách): thời gian fit, MRR/hit@1/hit@5 trên Valid |
+| `selection.csv` | Chính sách được chọn của từng mô hình, có thắng baseline không, mô hình cuối |
+| `results.csv`, `per_publication.csv` | MRR@5, hit@1, hit@5 trên Valid/Test theo nhóm overall/manual/auto; theo từng bài |
+| `feature_importance.csv` | Độ quan trọng đặc trưng của từng mô hình |
+| `errors.csv` | Entry Valid/Test mà đáp án không ở hạng 1 |
+
+**Notebook trình bày từng bước:** `notebooks/m3_pipeline.ipynb` (chạy được trên Google Colab CPU-only): cùng quy trình
+nhưng tách thành 11 bước, có giải thích, bảng và biểu đồ trung gian. Trên Colab: chỉnh ô cấu hình (`REPO_URL`,
+`BRANCH`, `DATA_ZIP`), rồi **Runtime → Run all**. Thời gian tham khảo với 2.294 bài trên Colab CPU: khoảng 2 phút đọc
+dữ liệu thô, 2–4 phút dựng đặc trưng, khoảng 6–10 phút cho lưới mô hình (không LOPO).
 
 ---
 
@@ -1008,18 +1067,54 @@ def test_mrr():
 
 ### 13.3 Gán nhãn & chia tập (M3)
 
-- **Gán tay:** mỗi thành viên gán thủ công **≥ 5 bài** (cả nhóm ≥ 25 bài), mỗi bài ≥ 20 BibTeX entry, dựa trên parse đợt đầu M2.
-- **Gán tự động:** ≥ 10% phần còn lại.
-- **Chia tập:** Test = 1 bài tay + 1 bài tự động; Valid = 1 tay + 1 tự động; Train = phần còn lại. *(Làm nhãn Train/Valid trước để có thể train sớm.)*
-- Spec nhãn chi tiết được tài liệu hóa trong mục dưới (cập nhật bởi Kiệt, P1-05/P4-04).
+- **Gán tay:** mỗi thành viên gán thủ công **≥ 5 bài** (cả nhóm ≥ 25 bài, ≥ 500 nhãn), mỗi bài ≥ 20 **cặp matched**.
+- **Gán tự động:** ≥ 10% số bài ngoài nhóm manual của mỗi thành viên (và ≥ 2k bài), bằng thuật toán luật đặt trước
+  (`arxiv_in_url`: ID arXiv có trong url/doi/journal; `title_lev_compact>=1.00`: tiêu đề khớp hoàn toàn sau chuẩn hóa).
+  Bài đã gán tay không đưa qua pipeline tự động.
+- **Nhãn = cặp entry–reference ghép được** (phản hồi của giảng viên): entry không khớp reference nào không phải nhãn,
+  không dùng để train và không thuộc |Q| khi tính MRR@5.
+- **Chia tập (theo bài, toàn nhóm):** Valid = 5 bài tay + 5 bài tự động, Test = 5 + 5, **mỗi thành viên góp 1 bài tay +
+  1 bài tự động vào mỗi tập** (thành viên xác định theo dải ID trong `configs/config.yaml`); Train = phần còn lại.
+  Chọn ổn định theo seed (`src/m3_matching/split.py`).
 
-> 📝 **Feature & Label spec:** *(TODO – Kiệt điền tại đây khi chốt: định nghĩa từng feature, lý do chọn dựa trên phân tích dữ liệu, định dạng nhãn.)*
+**Định dạng file nhãn** – mỗi bài một file `data/labels/<yymm>-<nnnnn>.json`:
+
+```json
+{
+  "arxiv_id": "2410.13025",
+  "label_source": "auto",
+  "labels": [
+    {"citation_key": "yadav2023tiesmerging", "groundtruth_arxiv_id": "2306.01708",
+     "label_status": "matched", "annotator": null, "rule": "title_lev_compact>=1.00|any", "note": ""},
+    {"citation_key": "some2020key", "groundtruth_arxiv_id": null,
+     "label_status": "unresolved", "annotator": null, "rule": null, "note": ""}
+  ]
+}
+```
+
+| Trường | Ý nghĩa |
+|---|---|
+| `label_source` | `manual` (gán tay) hoặc `auto` (luật tự động) |
+| `citation_key` | Khóa entry BibTeX trong bảng `bibtex` của bài |
+| `groundtruth_arxiv_id` | arXiv ID của reference đúng (nằm trong `references` của chính bài), `null` nếu không có |
+| `label_status` | `matched` · `unresolved` (auto chưa tìm được) · `no_match_confirmed` (manual xác nhận không có) |
+| `rule` / `annotator` | Luật đã gán (auto) / người gán (manual) |
+
+**Đặc trưng (17, cho mỗi cặp entry × ứng viên):** `arxiv_id_in_fields`; tiêu đề: `title_lev_sim`, `title_word_jaccard`,
+`title_char3_jaccard`, `title_token_set`, `title_containment`, `title_tfidf_cos`; tác giả: `first_author_match`,
+`author_surname_jaccard`; năm: `year_match`, `year_diff`; cờ thiếu: `has_title`, `has_authors`, `has_year`; ngữ cảnh trong bài:
+`composite_rank_in_pool`, `composite_margin`, `composite_col_rank_in_paper`. Phân tích độ tách từng đặc trưng (chỉ trên Train)
+nằm trong `feature_stats.csv` và notebook M3.
+
+**Chính sách nhãn khi train:** A = chỉ manual matched; B = manual + auto matched với `w_auto` < 1; C = manual + auto matched,
+trọng số ngang nhau. B và C che `arxiv_id_in_fields` và 3 cột `composite_*` ở các dòng do luật `arxiv_in_url` gán nhãn.
 
 ### 13.4 Mô hình & đánh giá
 
-- Bài toán: **xếp hạng** (ranking) các cặp (tham khảo × bài arXiv ứng viên), nhãn nhị phân Yes/No.
-- Đặc trưng dự kiến: **Levenshtein**, **Jaccard n-gram**, **TF-IDF cosine**.
-- Chỉ số: **MRR** (Mean Reciprocal Rank) trên tập Test.
+- Bài toán: **xếp hạng** (ranking) các ứng viên của từng entry (một nhóm = một entry, ứng viên = references của chính bài).
+- Mô hình: Naive baseline (xếp theo `title_lev_sim`), Logistic Regression, LightGBM, LightGBM LambdaRank; chọn chính sách và
+  mô hình **chỉ bằng Valid**, mô hình ML phải thắng baseline.
+- Chỉ số: **MRR@5** trên Test, |Q| chỉ gồm entry matched; báo cáo riêng bài manual (kết luận chính) và bài auto.
 
 > **MRR là gì?** Với mỗi tham khảo, nếu đáp án đúng nằm ở vị trí *k* trong danh sách dự đoán thì điểm là `1/k` (hạng 1 → 1.0, hạng 2 → 0.5, hạng 5 → 0.2, không có → 0). MRR là điểm trung bình trên mọi tham khảo; càng gần 1 càng tốt.
 

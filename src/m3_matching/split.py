@@ -16,14 +16,13 @@ Quy tắc (đề M3 + phản hồi của giảng viên)
   Valid). Nhờ vậy thêm/thay bài manual của một người không làm đổi bài của người khác hay
   bài auto đã chọn.
 
-Nguồn bài manual: các file nhãn có ``label_source == "manual"`` cộng với các bài ``role=main``
-trong ``manual/assignment.csv`` (bài đã phân công nhưng chưa gán xong vẫn được giữ chỗ;
-``train.check_labels`` sẽ báo lỗi cho tới khi file nhãn của chúng có đủ).
+Nguồn bài manual/auto: trường ``label_source`` trong file nhãn. Chỉ bài đã có file nhãn mới được
+chia. ``manual/assignment.csv`` (nếu truyền ``--assignment``) chỉ dùng để KIỂM TRA và cảnh báo
+(:func:`check_assignment`), không ảnh hưởng việc chia tập.
 
 Chạy::
 
-    python -m src.m3_matching.split --config configs/config.yaml --labels data/labels \\
-        --assignment data/labels/manual/assignment.csv --seed 42
+    python -m src.m3_matching.split --config configs/config.yaml --labels data/labels --seed 42
 """
 from __future__ import annotations
 
@@ -208,6 +207,31 @@ def make_split(
     return split, warnings
 
 
+def check_assignment(
+    label_files: Mapping[str, Mapping[str, Any]],
+    assignment: Mapping[str, str],
+    ranges: Sequence[MemberRange],
+) -> list[str]:
+    """Đối chiếu ``assignment.csv`` (bài được phân công gán tay) với các file nhãn hiện có.
+
+    Returns:
+        Danh sách cảnh báo: bài phân công nhưng chưa có file nhãn, bài phân công gán tay nhưng
+        file nhãn lại là auto, hoặc thành viên ghi trong CSV khác dải ID trong config.
+    """
+    warnings: list[str] = []
+    for aid, member in sorted(assignment.items()):
+        owner = member_of(aid, ranges)
+        if owner is not None and owner != member:
+            warnings.append(f"bài {aid}: assignment.csv ghi '{member}' nhưng dải ID thuộc '{owner}'")
+        info = label_files.get(aid)
+        if info is None:
+            warnings.append(f"bài {aid} ({member}): được phân công gán tay nhưng chưa có file nhãn")
+        elif info.get("label_source") != MANUAL:
+            warnings.append(f"bài {aid} ({member}): được phân công gán tay nhưng file nhãn là "
+                            f"'{info.get('label_source')}'")
+    return warnings
+
+
 def summarize(split: Mapping[str, Mapping[str, str]]) -> str:
     """Bảng markdown: số bài theo thành viên x (partition, nguồn)."""
     cols = [(p, s) for p in ("train", "valid", "test") for s in (MANUAL, AUTO)]
@@ -238,7 +262,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--config", default=str(DEFAULT_CONFIG),
                     help="file config chứa m3_labeling.members (dải ID của từng thành viên)")
     ap.add_argument("--labels", default="data/labels")
-    ap.add_argument("--assignment", default="data/labels/manual/assignment.csv")
+    ap.add_argument("--assignment", default=None,
+                    help="(tùy chọn) assignment.csv để kiểm tra bài gán tay; không ảnh hưởng split")
     ap.add_argument("--range-counts", default="data/labels/auto_ids.csv",
                     help="CSV có cột member, so_bai_trong_dai để kiểm mốc 10%% theo thành viên")
     ap.add_argument("--seed", type=int, default=42)
@@ -250,8 +275,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
 
     ranges = load_member_ranges(args.config)
-    split, warnings = make_split(read_label_files(args.labels), read_assignment(args.assignment),
-                                 ranges=ranges, seed=args.seed, min_auto_matched=args.min_auto_matched,
+    label_files = read_label_files(args.labels)
+    for w in check_assignment(label_files, read_assignment(args.assignment), ranges):
+        log.warning("assignment: %s", w)
+    split, warnings = make_split(label_files, ranges=ranges, seed=args.seed, min_auto_matched=args.min_auto_matched,
                                  allow_missing=args.allow_missing)
     for w in warnings:
         log.warning(w)

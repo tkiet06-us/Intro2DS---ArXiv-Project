@@ -103,17 +103,25 @@ def test_manual_paper_cannot_also_be_auto():
         SP.make_split(files, planned, ranges=RANGES)
 
 
+def test_check_assignment_warns_without_changing_split():
+    files, planned = _files()
+    some = sorted(planned)[:2]
+    files[some[1]] = {"label_source": "auto", "n_matched": 9}
+    warns = SP.check_assignment(files, {some[0]: "kiet", some[1]: "kiet"}, RANGES)
+    assert any("chưa có file nhãn" in w for w in warns) and any("file nhãn là 'auto'" in w for w in warns)
+
+
 def test_cli_writes_split_json(tmp_path):
     files, planned = _files()
+    for aid in planned:                                  # bài manual: có file nhãn manual
+        files[aid] = {"label_source": "manual", "n_matched": 22}
     for aid, f in files.items():
         labels = [{"citation_key": f"k{i}", "groundtruth_arxiv_id": "2001.00001",
                    "label_status": "matched"} for i in range(f["n_matched"])]
         (tmp_path / f"{aid}.json").write_text(json.dumps(
-            {"arxiv_id": aid, "label_source": "auto", "labels": labels}), encoding="utf-8")
-    asg = tmp_path / "assignment.csv"
-    asg.write_text("arxiv_id,member,role\n" + "".join(f"{a},{m},main\n" for a, m in planned.items()),
-                   encoding="utf-8")
-    SP.main(["--config", str(CONFIG), "--labels", str(tmp_path), "--assignment", str(asg), "--range-counts", ""])
+            {"arxiv_id": aid, "label_source": f["label_source"], "labels": labels}), encoding="utf-8")
+    SP.main(["--config", str(CONFIG), "--labels", str(tmp_path), "--range-counts", ""])
     split = json.loads((tmp_path / "split.json").read_text(encoding="utf-8"))
-    assert len(split) == len(files) + len(planned)
+    assert len(split) == len(files)
     assert {v["member"] for v in split.values()} == set(MEMBERS)
+    assert sum(v["label_source"] == "manual" and v["partition"] == "test" for v in split.values()) == len(MEMBERS)

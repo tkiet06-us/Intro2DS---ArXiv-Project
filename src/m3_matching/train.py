@@ -183,22 +183,17 @@ def read_table(path: str | Path):
     raise ValueError(f"không đọc được định dạng {path.suffix}")
 
 
-def load_labels(labels_dir: str | Path) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
-    """Đọc ``split.json`` và mọi file nhãn ``<id>.json`` trong ``labels_dir``.
+def load_label_files(labels_dir: str | Path) -> dict[str, dict[str, Any]]:
+    """Đọc mọi file nhãn ``<id>.json`` trong ``labels_dir`` (bỏ qua ``split.json``).
+
+    Không cần ``split.json``: dùng khi split được tạo trong lúc chạy (``run_m3``).
 
     Returns:
-        ``(split, label_files)``: ``split[arxiv_id] = {"partition", "label_source"}``;
         ``label_files[arxiv_id] = {"label_source", "records": list[LabelRecord]}``.
         Tên file không được dùng; bài xác định bằng trường ``arxiv_id`` trong file.
     """
-    labels_dir = Path(labels_dir)
-    split_path = labels_dir / "split.json"
-    if not split_path.exists():
-        raise FileNotFoundError(f"thiếu {split_path} (nguồn sự thật duy nhất cho việc chia tập)")
-    split = json.loads(split_path.read_text(encoding="utf-8"))
-
     files: dict[str, dict[str, Any]] = {}
-    for p in sorted(labels_dir.glob("*.json")):
+    for p in sorted(Path(labels_dir).glob("*.json")):
         if p.name == "split.json":
             continue
         doc = json.loads(p.read_text(encoding="utf-8"))
@@ -214,7 +209,22 @@ def load_labels(labels_dir: str | Path) -> tuple[dict[str, dict[str, str]], dict
         if aid in files:
             raise LabelError(f"bài {aid} có nhiều hơn một file nhãn ({p.name})")
         files[aid] = {"label_source": source, "records": records}
-    return split, files
+    return files
+
+
+def load_labels(labels_dir: str | Path) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, Any]]]:
+    """Đọc ``split.json`` và mọi file nhãn ``<id>.json`` trong ``labels_dir``.
+
+    Returns:
+        ``(split, label_files)``: ``split[arxiv_id] = {"partition", "label_source"}``;
+        ``label_files`` như :func:`load_label_files`.
+    """
+    labels_dir = Path(labels_dir)
+    split_path = labels_dir / "split.json"
+    if not split_path.exists():
+        raise FileNotFoundError(f"thiếu {split_path} (nguồn sự thật duy nhất cho việc chia tập)")
+    split = json.loads(split_path.read_text(encoding="utf-8"))
+    return split, load_label_files(labels_dir)
 
 
 def load_papers(
