@@ -44,13 +44,7 @@ HEADING_RANK = {
     "paragraph": 5,
     "subparagraph": 6,
 }
-REFERENCE_TITLES = {
-    "references",
-    "reference",
-    "bibliography",
-    "literature cited",
-    "references and notes",
-}
+REFERENCE_TITLES = {"references", "reference", "bibliography", "literature cited", "references and notes"}
 
 MATH_ENVS = {"equation", "align", "gather", "multline", "flalign", "eqnarray", "displaymath"}
 FLOAT_ENVS = {"figure", "table", "wrapfigure", "wraptable", "tabular"}
@@ -103,9 +97,7 @@ _TOKEN = re.compile(
     """,
     re.VERBOSE,
 )
-_ITEM_TOKEN = re.compile(
-    r"\\begin\{(?:itemize|enumerate|description)\}|\\end\{(?:itemize|enumerate|description)\}|\\item(?![A-Za-z])"
-)
+_ITEM_TOKEN = re.compile(r"\\begin\{(?:itemize|enumerate|description)\}|\\end\{(?:itemize|enumerate|description)\}|\\item(?![A-Za-z])")
 
 # --- Tách câu (spec mục 5.1) ---
 _PROTECT = re.compile(
@@ -279,9 +271,7 @@ def _parse_blocks(text: str) -> list[_Block]:
                 take(match.start())
                 pending.append("\n\n")
                 start = pos = after
-            elif (
-                base in MATH_ENVS or base in FLOAT_ENVS or base in LIST_ENVS or base in SPECIAL_ENVS
-            ):
+            elif base in MATH_ENVS or base in FLOAT_ENVS or base in LIST_ENVS or base in SPECIAL_ENVS:
                 take(match.start())
                 flush()
                 if base in MATH_ENVS:
@@ -289,15 +279,9 @@ def _parse_blocks(text: str) -> list[_Block]:
                 elif base in FLOAT_ENVS:
                     blocks.append(_Block("figure", text=raw))
                 elif base in LIST_ENVS:
-                    blocks.append(
-                        _Block(
-                            "list", children=[_parse_blocks(item) for item in _split_items(inner)]
-                        )
-                    )
+                    blocks.append(_Block("list", children=[_parse_blocks(item) for item in _split_items(inner)]))
                 else:
-                    blocks.append(
-                        _Block("special", text=SPECIAL_ENVS[base], children=_parse_blocks(inner))
-                    )
+                    blocks.append(_Block("special", text=SPECIAL_ENVS[base], children=_parse_blocks(inner)))
                 start = pos = after
             elif base == "appendices":
                 take(match.start())
@@ -307,9 +291,7 @@ def _parse_blocks(text: str) -> list[_Block]:
             else:  # theorem, proof, center, minipage...: "trong suốt", chỉ bỏ thẻ và đối số đi kèm
                 take(match.start())
                 tail = re.match(
-                    r"\s*(?:\[[^\]]*\])?(?:\s*\{[^{}]*\})?"
-                    if base == "minipage"
-                    else r"\s*(?:\[[^\]]*\])?",
+                    r"\s*(?:\[[^\]]*\])?(?:\s*\{[^{}]*\})?" if base == "minipage" else r"\s*(?:\[[^\]]*\])?",
                     text[match.end() :],
                 )
                 start = pos = match.end() + (tail.end() if tail else 0)
@@ -325,9 +307,7 @@ def _parse_blocks(text: str) -> list[_Block]:
             take(match.start())
             flush()
             # Đưa về dạng chuẩn \begin{equation}...\end{equation} như mock và đề M2 yêu cầu.
-            blocks.append(
-                _Block("formula", text=_normalize_display_math(text[match.end() : close]))
-            )
+            blocks.append(_Block("formula", text=_normalize_display_math(text[match.end() : close])))
             start = pos = close + len(closer)
         elif match["appendix"]:
             take(match.start())
@@ -358,11 +338,7 @@ def _clean_title(raw: str) -> str:
     previous = None
     while previous != text:  # bóc lệnh định dạng, có thể lồng nhau
         previous = text
-        text = re.sub(
-            r"\\(?:textbf|textit|emph|textsc|texttt|textrm|textsf|underline|mbox)\s*\{([^{}]*)\}",
-            r"\1",
-            text,
-        )
+        text = re.sub(r"\\(?:textbf|textit|emph|textsc|texttt|textrm|textsf|underline|mbox)\s*\{([^{}]*)\}", r"\1", text)
     return " ".join(text.replace("~", " ").split())
 
 
@@ -387,9 +363,7 @@ def _split_paragraph(paragraph: str) -> list[str]:
 
     sentences = []
     for piece in pieces:
-        piece = re.sub(
-            r"\x00(\d+)\x00", lambda m: tokens[int(m.group(1))], piece.replace(_DOT, ".")
-        )
+        piece = re.sub(r"\x00(\d+)\x00", lambda m: tokens[int(m.group(1))], piece.replace(_DOT, "."))
         piece = piece.strip()
         if re.search(r"[A-Za-z0-9\\$]", piece):
             sentences.append(piece)
@@ -399,11 +373,7 @@ def _split_paragraph(paragraph: str) -> list[str]:
 def split_sentences(chunk: str) -> list[str]:
     """Tách một khối văn xuôi thành các câu; ngắt đoạn (dòng trống, ``\\par``) luôn ngắt câu."""
     chunk = re.sub(r"\\label\s*\{[^{}]*\}", "", chunk)
-    chunk = re.sub(
-        r"\\(?:noindent|medskip|bigskip|smallskip|newpage|clearpage|tableofcontents)(?![A-Za-z])",
-        " ",
-        chunk,
-    )
+    chunk = re.sub(r"\\(?:noindent|medskip|bigskip|smallskip|newpage|clearpage|tableofcontents)(?![A-Za-z])", " ", chunk)
     chunk = chunk.replace("~", " ")
     sentences: list[str] = []
     for paragraph in re.split(r"\n\s*\n|\\par(?![A-Za-z])", chunk):
@@ -516,9 +486,7 @@ def build_tree(latex: str, version: int = 1) -> list[ParsedNode]:
 
 
 # Chuyển đổi đầu ra
-def to_rows(
-    arxiv_id: str, version: int, nodes: list[ParsedNode]
-) -> tuple[list[Element], list[Hierarchy]]:
+def to_rows(arxiv_id: str, version: int, nodes: list[ParsedNode]) -> tuple[list[Element], list[Hierarchy]]:
     """Chuyển cây một version thành dòng bảng elements và hierarchy (qua make_element_id).
 
     Args:
@@ -530,12 +498,7 @@ def to_rows(
         (elements, hierarchy). Nút gốc không sinh dòng hierarchy; thứ tự dòng là thứ tự văn bản.
     """
     elements = [
-        Element(
-            element_id=make_element_id(arxiv_id, n.local_id),
-            arxiv_id=arxiv_id,
-            kind=n.kind,
-            content=n.content,
-        )
+        Element(element_id=make_element_id(arxiv_id, n.local_id), arxiv_id=arxiv_id, kind=n.kind, content=n.content)
         for n in nodes
     ]
     hierarchy = [
@@ -553,10 +516,7 @@ def to_rows(
 
 def to_nested(nodes: list[ParsedNode]) -> dict:
     """Dựng dạng JSON lồng nhau (hierarchy.json trung gian) để đọc/kiểm tra bằng mắt."""
-    by_id = {
-        n.local_id: {"id": n.local_id, "kind": str(n.kind), "content": n.content, "children": []}
-        for n in nodes
-    }
+    by_id = {n.local_id: {"id": n.local_id, "kind": str(n.kind), "content": n.content, "children": []} for n in nodes}
     for node in nodes:
         if node.parent is not None:
             by_id[node.parent]["children"].append(by_id[node.local_id])

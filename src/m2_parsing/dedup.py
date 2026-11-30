@@ -79,11 +79,7 @@ def _normalize_title(value: object) -> str | None:
 def _author_key(name: str) -> str:
     """Lấy khóa so khớp tác giả: họ nếu có dạng ``Họ, Tên``, ngược lại token cuối."""
     cleaned = unicodedata.normalize("NFKC", name).casefold()
-    part = (
-        cleaned.split(",", 1)[0]
-        if "," in cleaned
-        else (cleaned.split()[-1] if cleaned.split() else "")
-    )
+    part = cleaned.split(",", 1)[0] if "," in cleaned else (cleaned.split()[-1] if cleaned.split() else "")
     return re.sub(r"[^\w]+", "", part, flags=re.UNICODE)
 
 
@@ -156,19 +152,11 @@ def _compatible(left: Mapping[str, object], right: Mapping[str, object]) -> bool
     hoàn toàn rời nhau là dấu hiệu trùng tên chứ không trùng bài.
     """
     left_year, right_year = left.get("year"), right.get("year")
-    if (
-        isinstance(left_year, int)
-        and isinstance(right_year, int)
-        and abs(left_year - right_year) > 1
-    ):
+    if isinstance(left_year, int) and isinstance(right_year, int) and abs(left_year - right_year) > 1:
         return False
 
-    left_authors = {
-        _author_key(author) for author in (left.get("authors") or []) if _author_key(author)
-    }
-    right_authors = {
-        _author_key(author) for author in (right.get("authors") or []) if _author_key(author)
-    }
+    left_authors = {_author_key(author) for author in (left.get("authors") or []) if _author_key(author)}
+    right_authors = {_author_key(author) for author in (right.get("authors") or []) if _author_key(author)}
     return not (left_authors and right_authors) or bool(left_authors & right_authors)
 
 
@@ -477,9 +465,7 @@ def rewrite_citations(latex: str, citation_key_map: Mapping[str, str]) -> str:
             stripped = part.strip()
             if not stripped:
                 continue
-            new_key = (
-                citation_key_map.get(stripped) or casefold_map.get(stripped.casefold()) or stripped
-            )
+            new_key = citation_key_map.get(stripped) or casefold_map.get(stripped.casefold()) or stripped
             if new_key.casefold() in seen:
                 continue
             seen.add(new_key.casefold())
@@ -570,7 +556,6 @@ def _normalize_content(content: str) -> str:
     content = re.sub(r"\s*(\\(?:begin|end)\{[^{}]*\})\s*", r" \1 ", content)
     return " ".join(content.split())
 
-
 def _dedup_texts(versions: Iterable[str]) -> list[str]:
     """Fallback tương thích API cũ: nhận list văn bản version, trả list duy nhất."""
     unique: list[str] = []
@@ -584,9 +569,7 @@ def _dedup_texts(versions: Iterable[str]) -> list[str]:
     return unique
 
 
-def _normalize_hierarchy(
-    data: Mapping[str, Any],
-) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+def _normalize_hierarchy(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
     """Kiểm tra và chuẩn hóa đầu vào ``{"elements": ..., "hierarchy": ...}``."""
     elements = data.get("elements")
     if not isinstance(elements, Mapping):
@@ -677,7 +660,9 @@ def dedup_fulltext(
         return (number if number is not None else 10**9, index)
 
     content_by_old = {
-        element_id: (rewrite_citations(content, citation_key_map) if citation_key_map else content)
+        element_id: (
+            rewrite_citations(content, citation_key_map) if citation_key_map else content
+        )
         for element_id, content in elements.items()
     }
 

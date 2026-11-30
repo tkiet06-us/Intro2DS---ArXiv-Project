@@ -23,7 +23,6 @@ Quy ước đầu ra
   *chỉ số cột của tensor dense* (dạng dense).
 * ``rank_ids`` trả mảng ID (``None`` cho ô trống), sẵn sàng ghi ``cand_1..cand_5``.
 """
-
 from __future__ import annotations
 
 import copy
@@ -32,14 +31,13 @@ import pickle
 import tempfile
 import warnings
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from sklearn.base import clone
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from sklearn.base import clone
 
 __all__ = [
     "PAD",
@@ -67,7 +65,9 @@ def _as_tensor(X: ArrayLike) -> tuple[NDArray[np.float64], bool]:
         return arr[None, ...], True
     if arr.ndim == 3:
         return arr, False
-    raise ValueError("X phải có shape (candidates, features) hoặc (queries, candidates, features)")
+    raise ValueError(
+        "X phải có shape (candidates, features) hoặc (queries, candidates, features)"
+    )
 
 
 def _as_mask(mask: ArrayLike | None, shape: tuple[int, ...]) -> NDArray[np.bool_]:
@@ -175,13 +175,8 @@ class RankingBatch:
                 raise ValueError("feature_names có tên trùng nhau")
 
         for key, val in (
-            ("X", X),
-            ("groups", groups),
-            ("y", y),
-            ("sample_weight", w),
-            ("candidate_ids", ids),
-            ("query_ids", qids),
-            ("feature_names", names),
+            ("X", X), ("groups", groups), ("y", y), ("sample_weight", w),
+            ("candidate_ids", ids), ("query_ids", qids), ("feature_names", names),
         ):
             object.__setattr__(self, key, val)
 
@@ -223,7 +218,7 @@ class RankingBatch:
                 )
 
     # ------------------------------------------------------------ biến đổi
-    def select_queries(self, keep: ArrayLike) -> RankingBatch:
+    def select_queries(self, keep: ArrayLike) -> "RankingBatch":
         """Giữ các query có ``keep`` True (mảng bool độ dài n_queries).
 
         Dùng để bỏ hàng ``unresolved`` của bài auto hoặc hàng ``no_match_confirmed``.
@@ -242,7 +237,7 @@ class RankingBatch:
             query_ids=None if self.query_ids is None else self.query_ids[keep],
         )
 
-    def with_query_weights(self, weights: ArrayLike) -> RankingBatch:
+    def with_query_weights(self, weights: ArrayLike) -> "RankingBatch":
         """Gán trọng số theo query (ví dụ ``w_auto`` cho hàng auto); thay trọng số cũ."""
         w = np.asarray(weights, dtype=np.float64)
         if w.shape != (self.n_queries,):
@@ -251,7 +246,7 @@ class RankingBatch:
 
     def with_features_masked(
         self, queries: ArrayLike, columns: Sequence[int | str]
-    ) -> RankingBatch:
+    ) -> "RankingBatch":
         """Đặt NaN cho ``columns`` ở các query được chọn (che feature trùng luật, mục 3.5).
 
         Chỉ nên áp dụng cho batch huấn luyện, không áp dụng khi đánh giá.
@@ -276,7 +271,7 @@ class RankingBatch:
         return replace(self, X=X)
 
     @classmethod
-    def concat(cls, batches: Sequence[RankingBatch]) -> RankingBatch:
+    def concat(cls, batches: Sequence["RankingBatch"]) -> "RankingBatch":
         """Ghép nhiều batch (mỗi bài một batch). Các trường tùy chọn phải đồng nhất."""
         batches = list(batches)
         if not batches:
@@ -316,7 +311,7 @@ class RankingBatch:
         candidate_ids: ArrayLike | None = None,
         query_ids: Sequence[Any] | None = None,
         feature_names: Sequence[str] | None = None,
-    ) -> RankingBatch:
+    ) -> "RankingBatch":
         """Dựng batch từ tensor đệm. Ô ``mask`` False bị bỏ.
 
         ``sample_weight`` nhận ``(n_queries, n_candidates)`` hoặc ``(n_queries,)``.
@@ -557,7 +552,7 @@ class MatchingModel(ABC):
         mask: ArrayLike | None = None,
         sample_weight: ArrayLike | None = None,
         feature_names: Sequence[str] | None = None,
-    ) -> MatchingModel:
+    ) -> "MatchingModel":
         """Huấn luyện từ ``RankingBatch`` hoặc từ ``(X, y, mask)`` dạng dense.
 
         Chỉ đưa vào các hàng dùng để học (bỏ hàng unresolved, theo mục 3.5). Hàng không
@@ -627,7 +622,7 @@ class MatchingModel(ABC):
         tie_break: ArrayLike | str = "auto",
         min_score: float | None = None,
         return_scores: bool = False,
-    ) -> NDArray[np.intp] | tuple[NDArray[np.intp], NDArray[np.float64]]:
+    ):
         """Top-k chỉ số ứng viên theo điểm giảm dần.
 
         Args:
@@ -648,12 +643,8 @@ class MatchingModel(ABC):
         scores = self.score(batch)
         tb = self._resolve_tie_break(tie_break, batch, layout)
         idx, top = rank_groups(
-            scores,
-            batch.groups,
-            k,
-            tie_break=tb,
-            candidate_ids=batch.candidate_ids,
-            min_score=min_score,
+            scores, batch.groups, k, tie_break=tb,
+            candidate_ids=batch.candidate_ids, min_score=min_score,
         )
         if layout is not None:
             idx = layout.to_columns(idx, batch.offsets)
@@ -669,7 +660,7 @@ class MatchingModel(ABC):
         tie_break: ArrayLike | str = "auto",
         min_score: float | None = None,
         return_scores: bool = False,
-    ) -> NDArray[np.object_] | tuple[NDArray[np.object_], NDArray[np.float64]]:
+    ):
         """Top-k ID ứng viên ``(n_queries, k)``: sẵn sàng ghi ``cand_1..cand_k``.
 
         Ô trống là ``None`` (null trong Parquet), không trùng ID, không có khoảng trống
@@ -677,7 +668,9 @@ class MatchingModel(ABC):
         """
         if not isinstance(batch, RankingBatch) or batch.candidate_ids is None:
             raise ValueError("rank_ids cần RankingBatch có candidate_ids")
-        idx, top = self.rank(batch, k, tie_break=tie_break, min_score=min_score, return_scores=True)
+        idx, top = self.rank(
+            batch, k, tie_break=tie_break, min_score=min_score, return_scores=True
+        )
         ids = batch.ids_at(idx)
         return (ids, top) if return_scores else ids
 
@@ -686,7 +679,7 @@ class MatchingModel(ABC):
         return None
 
     # ------------------------------------------------------------ hooks
-    def _fit(  # noqa: B027 - hook không bắt buộc: mô hình luật không cần huấn luyện
+    def _fit(
         self,
         X: NDArray[np.float64],
         y: NDArray[np.float64],
@@ -722,7 +715,7 @@ class MatchingModel(ABC):
             raise
 
     @classmethod
-    def load(cls, path: str | Path) -> MatchingModel:
+    def load(cls, path: str | Path) -> "MatchingModel":
         """Nạp mô hình. Pickle có thể chạy mã tùy ý: chỉ nạp file do chính nhóm tạo."""
         with open(path, "rb") as f:
             obj = pickle.load(f)
@@ -747,9 +740,7 @@ class MatchingModel(ABC):
         elif batch.feature_names != self.feature_names:
             diff = [
                 f"{i}: {a!r} != {b!r}"
-                for i, (a, b) in enumerate(
-                    zip(self.feature_names, batch.feature_names, strict=False)
-                )
+                for i, (a, b) in enumerate(zip(self.feature_names, batch.feature_names))
                 if a != b
             ] or ["độ dài khác nhau"]
             raise ValueError("thứ tự/tên feature không khớp lúc fit: " + "; ".join(diff[:5]))
@@ -807,7 +798,6 @@ class FeatureRankBaseline(MatchingModel):
     """
 
     requires_fit = False
-
     def __init__(
         self,
         column: int | str = "title_lev_sim",
@@ -851,7 +841,7 @@ class FeatureRankBaseline(MatchingModel):
 class _NanMedianImputer:
     """Điền median từng cột; fit chỉ trên dữ liệu được đưa vào ``fit`` (Train)."""
 
-    def fit(self, X: NDArray[np.float64]) -> _NanMedianImputer:
+    def fit(self, X: NDArray[np.float64]) -> "_NanMedianImputer":
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)  # cột toàn NaN
             med = np.nanmedian(X, axis=0)
@@ -883,13 +873,7 @@ class PointwiseClassifierModel(MatchingModel):
         self.impute = impute
         self.score_method = score_method
 
-    def _fit(
-        self,
-        X: NDArray[np.float64],
-        y: NDArray[np.float64],
-        groups: NDArray[np.intp],
-        sample_weight: NDArray[np.float64] | None,
-    ) -> None:
+    def _fit(self, X, y, groups, sample_weight) -> None:
         yb = (y > 0.5).astype(int)
         if np.unique(yb).size < 2:
             raise ValueError("cần cả ô dương và ô âm trong dữ liệu huấn luyện")
@@ -905,7 +889,7 @@ class PointwiseClassifierModel(MatchingModel):
             est.fit(Xt, yb, sample_weight=sample_weight)
         self.estimator_ = est
 
-    def _score(self, X: NDArray[np.float64]) -> NDArray[np.float64]:
+    def _score(self, X):
         Xt = X if self.imputer_ is None else self.imputer_.transform(X)
         est = self.estimator_
         method = self.score_method
@@ -929,4 +913,4 @@ class PointwiseClassifierModel(MatchingModel):
         vals = np.asarray(vals, dtype=np.float64).ravel()
         if vals.size != len(self.feature_names):
             return None
-        return {n: float(v) for n, v in zip(self.feature_names, vals, strict=False)}
+        return {n: float(v) for n, v in zip(self.feature_names, vals)}

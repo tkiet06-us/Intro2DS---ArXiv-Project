@@ -36,10 +36,9 @@ import csv
 import json
 import logging
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
 
 import numpy as np
 from rapidfuzz import fuzz, process
@@ -115,15 +114,14 @@ def _entry_ids(entry: Bibtex) -> set[str]:
     return feat.extract_arxiv_ids(text)
 
 
-def _similarity(a: list[str], b: list[str], scorer: Callable[..., Any], scale: float) -> np.ndarray:
+def _similarity(a: list[str], b: list[str], scorer, scale: float) -> np.ndarray:
     """``cdist`` của rapidfuzz, chia về 0..1; ô có chuỗi rỗng ở một bên là NaN."""
     out = np.full((len(a), len(b)), np.nan)
     rows = [i for i, s in enumerate(a) if s]
     cols = [j for j, s in enumerate(b) if s]
     if rows and cols:
-        sub = process.cdist(
-            [a[i] for i in rows], [b[j] for j in cols], scorer=scorer, dtype=np.float64, workers=1
-        )
+        sub = process.cdist([a[i] for i in rows], [b[j] for j in cols], scorer=scorer,
+                            dtype=np.float64, workers=1)
         out[np.ix_(rows, cols)] = sub / scale
     return out
 
@@ -167,12 +165,8 @@ def score_paper(entries: Sequence[Bibtex], candidates: Sequence[Reference]) -> P
         id_match=id_match,
         entry_has_id=np.array([bool(ids) for ids in e_ids], dtype=bool),
         lev=_similarity(e_titles, c_titles, Levenshtein.normalized_similarity, 1.0),
-        lev_compact=_similarity(
-            [_compact(t) for t in e_titles],
-            [_compact(t) for t in c_titles],
-            Levenshtein.normalized_similarity,
-            1.0,
-        ),
+        lev_compact=_similarity([_compact(t) for t in e_titles], [_compact(t) for t in c_titles],
+                                Levenshtein.normalized_similarity, 1.0),
         token_set=_similarity(e_titles, c_titles, fuzz.token_set_ratio, 100.0),
         partial=_similarity(e_titles, c_titles, fuzz.partial_ratio, 100.0),
         first_author=first,
@@ -227,7 +221,7 @@ class Rule:
         head, *opts = name.split("|")
         if not head.startswith("title_") or ">=" not in head:
             raise ValueError(f"tên luật không hợp lệ: {name!r}")
-        metric, threshold = head[len("title_") :].split(">=")
+        metric, threshold = head[len("title_"):].split(">=")
         kwargs: dict = {"metric": metric, "threshold": float(threshold)}
         for opt in opts:
             if opt in AUTHOR_MODES:
@@ -314,12 +308,10 @@ def predict_paper(
             other = best_for.get(pick[0])
             if other is None or (pick[1], -pick[2]) < (picks[other][1], -picks[other][2]):
                 best_for[pick[0]] = i
-        picks = [
-            p if p is not None and best_for.get(p[0]) == i else None for i, p in enumerate(picks)
-        ]
-    return [
-        (None, None) if p is None else (scores.candidate_ids[p[0]], rules[p[1]].name) for p in picks
-    ]
+        picks = [p if p is not None and best_for.get(p[0]) == i else None
+                 for i, p in enumerate(picks)]
+    return [(None, None) if p is None else (scores.candidate_ids[p[0]], rules[p[1]].name)
+            for p in picks]
 
 
 def label_paper(paper: PaperRecord, rules: Sequence[Rule], one_to_one: bool = False) -> dict:
@@ -330,17 +322,15 @@ def label_paper(paper: PaperRecord, rules: Sequence[Rule], one_to_one: bool = Fa
     """
     preds = predict_paper(score_paper(paper.entries, paper.candidates), rules, one_to_one)
     labels = []
-    for entry, (pred, rule) in zip(paper.entries, preds, strict=False):
-        labels.append(
-            {
-                "citation_key": entry.citation_key,
-                "groundtruth_arxiv_id": pred,
-                "label_status": MATCHED if pred is not None else UNRESOLVED,
-                "annotator": None,
-                "rule": rule,
-                "note": "",
-            }
-        )
+    for entry, (pred, rule) in zip(paper.entries, preds):
+        labels.append({
+            "citation_key": entry.citation_key,
+            "groundtruth_arxiv_id": pred,
+            "label_status": MATCHED if pred is not None else UNRESOLVED,
+            "annotator": None,
+            "rule": rule,
+            "note": "",
+        })
     return {"arxiv_id": paper.arxiv_id, "label_source": "auto", "labels": labels}
 
 
@@ -351,7 +341,7 @@ Gold = dict[tuple[str, str], str | None]  # (arxiv_id, citation_key) -> ID đún
 
 
 def silver_gold(papers: Iterable[tuple[PaperRecord, PaperScores]]) -> Gold:
-    """ "Nhãn bạc": suy từ ID arXiv mà chính mục BibTeX ghi trong url/journal/doi.
+    """"Nhãn bạc": suy từ ID arXiv mà chính mục BibTeX ghi trong url/journal/doi.
 
     - Mục ghi đúng MỘT ID nằm trong pool -> đáp án là ID đó.
     - Mục có ID nhưng không ID nào nằm trong pool -> không có đáp án trong pool (``None``).
@@ -411,9 +401,8 @@ class RuleReport:
     coverage_all: float  # tỉ lệ mục (trên TẤT CẢ mục) mà luật gán được
 
     @staticmethod
-    def build(
-        rule: str, pairs: Sequence[tuple[str | None, str | None]], fired_all: int, n_all: int
-    ) -> RuleReport:
+    def build(rule: str, pairs: Sequence[tuple[str | None, str | None]],
+              fired_all: int, n_all: int) -> RuleReport:
         """``pairs``: (dự đoán, đáp án) cho các mục thuộc bộ chuẩn."""
         fired = sum(p is not None for p, _ in pairs)
         correct = sum(p is not None and p == g for p, g in pairs)
@@ -423,19 +412,8 @@ class RuleReport:
         prec = correct / fired if fired else math.nan
         rec = correct / n_ans if n_ans else math.nan
         f1 = 2 * prec * rec / (prec + rec) if fired and n_ans and prec + rec else math.nan
-        return RuleReport(
-            rule,
-            len(pairs),
-            n_ans,
-            fired,
-            correct,
-            wrong_ref,
-            false_none,
-            prec,
-            rec,
-            f1,
-            fired_all / n_all if n_all else math.nan,
-        )
+        return RuleReport(rule, len(pairs), n_ans, fired, correct, wrong_ref, false_none,
+                          prec, rec, f1, fired_all / n_all if n_all else math.nan)
 
 
 def evaluate_rules(
@@ -459,7 +437,7 @@ def evaluate_rules(
         fired_all = 0
         for paper, sc in scored:
             preds = predict_paper(sc, seq, one_to_one)
-            for key, (pred, _) in zip(sc.entry_keys, preds, strict=False):
+            for key, (pred, _) in zip(sc.entry_keys, preds):
                 fired_all += pred is not None
                 k = (paper.arxiv_id, key)
                 if k in gold:
@@ -479,31 +457,17 @@ def rule_grid() -> list[Rule]:
                     for margin in (0.0, 0.05):
                         # partial_ratio = 1 cho mọi tiêu đề là chuỗi con: bắt buộc độ dài tối thiểu.
                         min_len = 20 if metric == "partial" else 0
-                        rules.append(
-                            Rule(
-                                metric=metric,
-                                threshold=t,
-                                margin=margin,
-                                author=author,
-                                max_year_diff=year,
-                                min_title_len=min_len,
-                            )
-                        )
+                        rules.append(Rule(metric=metric, threshold=t, margin=margin,
+                                          author=author, max_year_diff=year,
+                                          min_title_len=min_len))
     return rules
 
 
-def select_rules(
-    reports: Sequence[RuleReport], target: float = TARGET_PRECISION, min_support: int = 30
-) -> list[RuleReport]:
+def select_rules(reports: Sequence[RuleReport], target: float = TARGET_PRECISION,
+                 min_support: int = 30) -> list[RuleReport]:
     """Các luật đạt precision >= ``target`` với ít nhất ``min_support`` dự đoán, xếp theo recall."""
-    ok = [
-        r
-        for r in reports
-        if not r.rule.startswith("cascade:")
-        and r.fired >= min_support
-        and not math.isnan(r.precision)
-        and r.precision >= target
-    ]
+    ok = [r for r in reports if not r.rule.startswith("cascade:") and r.fired >= min_support
+          and not math.isnan(r.precision) and r.precision >= target]
     return sorted(ok, key=lambda r: (-r.recall, -r.precision))
 
 
@@ -539,14 +503,12 @@ def write_report(reports: Sequence[RuleReport], path: Path) -> None:
         writer = csv.DictWriter(fh, fieldnames=list(asdict(reports[0])))
         writer.writeheader()
         for r in reports:
-            writer.writerow(
-                {k: (round(v, 4) if isinstance(v, float) else v) for k, v in asdict(r).items()}
-            )
+            writer.writerow({k: (round(v, 4) if isinstance(v, float) else v)
+                             for k, v in asdict(r).items()})
 
 
-def _rule_counts(
-    scored: Sequence[tuple[PaperRecord, PaperScores]], rules: Sequence[Rule]
-) -> dict[str, int]:
+def _rule_counts(scored: Sequence[tuple[PaperRecord, PaperScores]],
+                 rules: Sequence[Rule]) -> dict[str, int]:
     """Số mục (trên mọi bài) được gán bởi từng luật của chuỗi, và số mục ``unresolved``."""
     counts = {r.name: 0 for r in rules} | {UNRESOLVED: 0}
     for _, sc in scored:
@@ -567,28 +529,17 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     reports = evaluate_rules(scored, gold, rule_grid(), cascades, args.one_to_one)
     write_report(reports, args.out)
     best = select_rules(reports)
-    logger.info(
-        "Bộ nhãn chuẩn: %s, %d mục (%d có đáp án)",
-        gold_name,
-        len(gold),
-        sum(v is not None for v in gold.values()),
-    )
+    logger.info("Bộ nhãn chuẩn: %s, %d mục (%d có đáp án)", gold_name, len(gold),
+                sum(v is not None for v in gold.values()))
     for r in best[:10]:
         logger.info("  %-40s P=%.3f R=%.3f fired=%d", r.rule, r.precision, r.recall, r.fired)
     cascade = next(r for r in reports if r.rule == "cascade:default")
-    logger.info(
-        "Chuỗi luật mặc định: P=%.3f R=%.3f coverage=%.3f",
-        cascade.precision,
-        cascade.recall,
-        cascade.coverage_all,
-    )
+    logger.info("Chuỗi luật mặc định: P=%.3f R=%.3f coverage=%.3f", cascade.precision,
+                cascade.recall, cascade.coverage_all)
     if not args.gold_labels:
-        logger.info(
-            "Lưu ý: trên nhãn bạc, recall của chuỗi luôn = 1 (luật %s định nghĩa nhãn "
-            "bạc) và precision chỉ đại diện cho mục CÓ ghi ID; soát tay thêm các cặp "
-            "khớp mờ của mục không ghi ID trước khi đổi ngưỡng.",
-            ARXIV_RULE,
-        )
+        logger.info("Lưu ý: trên nhãn bạc, recall của chuỗi luôn = 1 (luật %s định nghĩa nhãn "
+                    "bạc) và precision chỉ đại diện cho mục CÓ ghi ID; soát tay thêm các cặp "
+                    "khớp mờ của mục không ghi ID trước khi đổi ngưỡng.", ARXIV_RULE)
     for name, count in _rule_counts(scored, default_rules()).items():
         logger.info("  chuỗi mặc định gán bằng %-32s %d mục", name, count)
     logger.info("Đã ghi %s", args.out)
@@ -612,46 +563,29 @@ def _cmd_label(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Bộ phân tích tham số CLI gán nhãn tự động."""
     ap = argparse.ArgumentParser(description="Gán nhãn tự động và khảo sát luật (M3).")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("evaluate", "label"):
         p = sub.add_parser(name)
         p.add_argument("--raw-root", type=Path, required=True, help="thư mục bài của M1")
-        p.add_argument(
-            "--processed-root",
-            type=Path,
-            default=None,
-            help="thư mục đầu ra M2 (chứa <yymm-id>/refs.bib); bỏ trống = trích từ TeX",
-        )
+        p.add_argument("--processed-root", type=Path, default=None,
+                       help="thư mục đầu ra M2 (chứa <yymm-id>/refs.bib); bỏ trống = trích từ TeX")
         p.add_argument("--ids-file", type=Path, default=None, help="mỗi dòng một arXiv ID chuẩn")
-        p.add_argument(
-            "--one-to-one",
-            action="store_true",
-            help="mỗi ứng viên chỉ gán cho một mục (mục ưu tiên hơn thắng)",
-        )
+        p.add_argument("--one-to-one", action="store_true",
+                       help="mỗi ứng viên chỉ gán cho một mục (mục ưu tiên hơn thắng)")
     ev = sub.choices["evaluate"]
-    ev.add_argument(
-        "--gold-labels",
-        type=Path,
-        default=None,
-        help="thư mục nhãn tay; bỏ trống thì dùng nhãn bạc",
-    )
+    ev.add_argument("--gold-labels", type=Path, default=None,
+                    help="thư mục nhãn tay; bỏ trống thì dùng nhãn bạc")
     ev.add_argument("--limit", type=int, default=None, help="chỉ đọc N bài đầu")
     ev.add_argument("--out", type=Path, default=Path("reports/auto_label_rules.csv"))
     lb = sub.choices["label"]
     lb.add_argument("--out-dir", type=Path, default=Path("data/labels"))
-    lb.add_argument(
-        "--rules",
-        nargs="*",
-        default=None,
-        help=f"tên luật theo thứ tự ưu tiên; mặc định {list(DEFAULT_RULE_NAMES)}",
-    )
+    lb.add_argument("--rules", nargs="*", default=None,
+                    help=f"tên luật theo thứ tự ưu tiên; mặc định {list(DEFAULT_RULE_NAMES)}")
     return ap
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Điểm vào CLI; trả mã thoát."""
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     return _cmd_evaluate(args) if args.cmd == "evaluate" else _cmd_label(args)

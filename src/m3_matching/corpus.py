@@ -59,16 +59,14 @@ def load_candidates(paper_dir: Path, arxiv_id: str) -> list[Reference]:
     refs: list[Reference] = []
     for key in sorted(raw):
         info = raw[key] or {}
-        refs.append(
-            Reference(
-                arxiv_id=arxiv_id,
-                ref_arxiv_id=from_folder_name(key),
-                ref_title=info.get("ref_title"),
-                ref_authors=[str(a) for a in info.get("ref_authors") or []],
-                ref_submission_date=info.get("ref_submission_date"),
-                ref_s2_id=info.get("ref_s2_id"),
-            )
-        )
+        refs.append(Reference(
+            arxiv_id=arxiv_id,
+            ref_arxiv_id=from_folder_name(key),
+            ref_title=info.get("ref_title"),
+            ref_authors=[str(a) for a in info.get("ref_authors") or []],
+            ref_submission_date=info.get("ref_submission_date"),
+            ref_s2_id=info.get("ref_s2_id"),
+        ))
     return refs
 
 
@@ -106,7 +104,9 @@ def extract_entries_from_raw(paper_dir: Path) -> list[dict]:
     return entries
 
 
-def load_paper(paper_dir: Path, processed_root: Path | None = None) -> PaperRecord:
+def load_paper(
+    paper_dir: Path, processed_root: Path | None = None
+) -> PaperRecord:
     """Đọc một bài: pool từ M1, mục BibTeX từ M2 (``refs.bib``) hoặc trích lại từ TeX thô.
 
     Args:
@@ -162,9 +162,5 @@ def iter_paper_dirs(raw_root: Path, ids: set[str] | None = None) -> list[Path]:
 
 
 __all__ = [
-    "PaperRecord",
-    "extract_entries_from_raw",
-    "iter_paper_dirs",
-    "load_candidates",
-    "load_paper",
+    "PaperRecord", "extract_entries_from_raw", "iter_paper_dirs", "load_candidates", "load_paper",
 ]

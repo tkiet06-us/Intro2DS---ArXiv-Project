@@ -516,7 +516,6 @@ def tfidf_cosine_matrix(entry_titles: list[str], candidate_titles: list[str]) ->
     result[:, [not title for title in candidate_titles]] = NAN
     return result
 
-
 # Ba cột composite_* được tính từ COMPOSITE_WEIGHTS. Khi che feature trùng luật
 # (ml_design.md mục 3.5), che một tín hiệu gốc của composite là chưa đủ — phải che cả
 # ba cột composite_* nếu không model vẫn đọc lại luật qua hạng/margin.
@@ -547,7 +546,6 @@ def columns_to_mask(rule_features: list[str]) -> list[str]:
     if any(name in COMPOSITE_WEIGHTS for name in rule_features):
         cols += [name for name in _COMPOSITE_COLUMNS if name not in cols]
     return cols
-
 
 def composite_score_matrix(tensor: np.ndarray) -> np.ndarray:
     """Điểm tương đồng tổng hợp S[i, j] cho từng cặp, làm gốc cho ba feature ngữ cảnh.
@@ -686,9 +684,7 @@ def build_feature_matrix(
     if 0 in shape:
         return np.full(shape, NAN)
     raws = raw_texts if raw_texts is not None else [None] * len(entries)
-    prepared_entries = [
-        _prepare_entry(entry, raw) for entry, raw in zip(entries, raws, strict=False)
-    ]
+    prepared_entries = [_prepare_entry(entry, raw) for entry, raw in zip(entries, raws)]
     prepared_candidates = [_prepare_candidate(candidate) for candidate in candidates]
     cosine = tfidf_cosine_matrix(
         [p.title for p in prepared_entries], [p.title for p in prepared_candidates]

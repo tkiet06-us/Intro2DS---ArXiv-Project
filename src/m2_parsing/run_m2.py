@@ -440,7 +440,9 @@ class M2Paths:
     summary: Path
 
     @classmethod
-    def build(cls, name: str, data_root: Path, processed_root: Path, reports: Path) -> M2Paths:
+    def build(
+        cls, name: str, data_root: Path, processed_root: Path, reports: Path
+    ) -> M2Paths:
         """Dựng bộ đường dẫn cho ``--name`` từ các thư mục gốc."""
         return cls(
             name=name,
@@ -599,7 +601,9 @@ class PaperWorker:
         child_conn.close()
         self._conn = parent_conn
 
-    def run(self, paper_dir: Path, arxiv_id: str, out_dir: Path, timeout: float) -> dict | None:
+    def run(
+        self, paper_dir: Path, arxiv_id: str, out_dir: Path, timeout: float
+    ) -> dict | None:
         """Gửi một bài cho worker; trả dict kết quả, hoặc ``None`` nếu vượt ``timeout``.
 
         Worker chết giữa chừng (OOM-kill, crash) được phát hiện qua ``is_alive``/``EOFError``;
@@ -723,7 +727,9 @@ def _process_range(
             if previous and _resume_skip(previous, context.retry_failed):
                 resumed += 1
                 results.append(_result_from_record(previous, arxiv_id))
-                logger.info("[%d/%d] %s -> bo qua (da xong tu truoc)", index, len(papers), arxiv_id)
+                logger.info(
+                    "[%d/%d] %s -> bo qua (da xong tu truoc)", index, len(papers), arxiv_id
+                )
                 continue
             result = _process_one(
                 worker, paper_dir, arxiv_id, context.settings, context.paths.papers_out
@@ -734,11 +740,7 @@ def _process_range(
             buffer.append(_checkpoint_record(context.id_start, context.id_end, result))
             logger.info(
                 "[%d/%d] %s -> %s (%.1fs)",
-                index,
-                len(papers),
-                arxiv_id,
-                result.status,
-                result.seconds,
+                index, len(papers), arxiv_id, result.status, result.seconds,
             )
             if len(buffer) >= context.checkpoint_every:
                 _flush_checkpoint(context.paths.checkpoint, buffer)
@@ -907,9 +909,7 @@ def run_stage(args: argparse.Namespace) -> int:
     profile = profiler.summary().model_dump(mode="json")
     summary = build_summary(args, settings, results, resumed, profile)
     write_json(paths.summary, summary)
-    logger.info(
-        "M2 xong %d bai (bo qua %d nho checkpoint) -> %s", len(results), resumed, paths.summary
-    )
+    logger.info("M2 xong %d bai (bo qua %d nho checkpoint) -> %s", len(results), resumed, paths.summary)
     return EXIT_INTERRUPTED if interrupted else EXIT_OK
 
 
@@ -940,11 +940,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Khi resume, thu lai cac bai status failed (mac dinh bo qua)",
     )
-    add(
-        "--no_worker",
-        action="store_true",
-        help="Xu ly bai ngay trong tien trinh chinh (bo timeout)",
-    )
+    add("--no_worker", action="store_true", help="Xu ly bai ngay trong tien trinh chinh (bo timeout)")
     return parser
 
 
