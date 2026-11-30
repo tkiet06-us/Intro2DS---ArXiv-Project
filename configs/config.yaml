@@ -40,3 +40,13 @@ m2:
   # Chu kỳ lấy mẫu RAM/đĩa của Profiler (giây) và số mẫu RAM giữa hai lần đo đĩa.
   profiler_interval_s: 0.5
   profiler_disk_every: 10
+m3_labeling:
+  # Dải ID cá nhân đã crawl ở M1 (README mục 4), dạng "yymm.nnnnn-yymm.nnnnn", hai đầu đều tính.
+  # Mỗi người gán tay các bài trong dải của mình (manual_label.py select).
+  # Thứ tự ở đây là thứ tự thành viên trong assignment.csv.
+  members:
+    kiet: "2410.13025-2410.18024"
+    kien: "2506.00788-2506.05787"
+    bao: "2503.16914-2503.21913"
+    nhi: "2502.18235-2503.01913"   # đi qua hai tháng: 2502.18235 -> 2502.21321, 2503.00001 -> 2503.01913
+    khang: "2411.03799-2411.08798"
