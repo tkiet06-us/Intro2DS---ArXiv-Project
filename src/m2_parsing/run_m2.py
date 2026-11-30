@@ -12,13 +12,16 @@ BibTeX (Field Union) và full-text, cuối cùng ghi ``hierarchy.json`` + ``refs
 
 Ghi chú đo đạc: thời gian/RAM/đĩa do ``Profiler`` của M1 đo và CHỈ phản ánh lần chạy hiện tại;
 các chỉ số trạng thái/cấu trúc/dedup được gộp từ checkpoint (kể cả bài đã xong ở lần trước).
-RAM đã tính cả tiến trình con (worker xử lý bài lớn), nhưng mẫu RAM có thể bỏ lỡ đỉnh rất ngắn
-nên peak chỉ là xấp xỉ. Benchmark chính thức nên chạy ``--no_resume`` trên máy sạch.
+Mặc định M2 chạy tối đa 4 worker CPU song song (``--workers`` / config ``m2.n_workers``,
+bị chặn bởi ``cpu_count()-1``); ``--no_worker`` chạy tuần tự trong tiến trình chính để so sánh.
+RAM đã tính cả các tiến trình con, nhưng mẫu RAM có thể bỏ lỡ đỉnh rất ngắn nên peak chỉ là
+xấp xỉ. Benchmark chính thức nên chạy ``--no_resume`` trên máy sạch.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import multiprocessing
 import re
@@ -75,6 +78,18 @@ CHECKPOINT_STAGE = "m2"
 _VERSION_DIR = re.compile(r"^v([1-9]\d*)$")
 
 
+def _effective_workers(settings: M2Settings) -> int:
+    """Số worker CPU thực tế: 0 nếu tắt worker, else ``min(n_workers, cpu_count-1)``."""
+    if not settings.use_worker:
+        return 0
+    return min(settings.n_workers, max(1, multiprocessing.cpu_count() - 1))
+
+
+def _pool_size(settings: M2Settings, n_papers: int) -> int:
+    """Không dựng nhiều worker hơn số bài cần xử lý (tiết kiệm spawn khi chạy test)."""
+    return min(_effective_workers(settings), max(1, n_papers))
+
+
 class M2Settings(BaseModel):
     """Tham số stage M2; giá trị mặc định khớp ``configs/config.yaml`` mục ``m2``."""
 
@@ -85,6 +100,8 @@ class M2Settings(BaseModel):
     max_nodes: int = Field(default=200_000, ge=1)
     failures_max: int = Field(default=100, ge=1)
     use_worker: bool = True
+    # Số worker CPU chạy song song. Bị chặn bởi cpu_count()-1 ở run_stage để không ăn sạch CPU.
+    n_workers: int = Field(default=4, ge=1)
     profiler_interval_s: float = Field(default=0.5, gt=0)
     profiler_disk_every: int = Field(default=10, ge=1)
 
@@ -168,6 +185,18 @@ def _discard_outputs(folder: Path) -> None:
             logger.warning("Khong xoa duoc output cu: %s", Path(folder) / name)
 
 
+def _paper_title(paper_dir: Path) -> str | None:
+    """Đọc title từ metadata.json để chọn file gốc và đặt nội dung nút document."""
+    try:
+        payload = json.loads((Path(paper_dir) / "metadata.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    title = payload.get("title")
+    return str(title).strip() or None
+
+
 def _tree_max_depth(nodes: list[ParsedNode]) -> int:
     """Tính độ sâu lớn nhất của cây (nút gốc sâu 0).
 
@@ -218,11 +247,14 @@ def process_paper_m2(
         return result
     result.n_versions = len(versions)
     version_map = dict(versions)
+    paper_title = _paper_title(Path(paper_dir))
 
     texts: dict[int, str] = {}
     for version, version_dir in versions:
         try:
-            text = latex_parser.resolve_paper(version_dir, max_depth=settings.max_include_depth)
+            text = latex_parser.resolve_paper(
+                version_dir, max_depth=settings.max_include_depth, title_hint=paper_title
+            )
         except Exception as exc:
             logger.exception("%s v%d: resolver loi", arxiv_id, version)
             result.stage = result.stage or "resolver"
@@ -265,10 +297,10 @@ def process_paper_m2(
             result.reason = result.reason or f"v{version}: {exc}"
             bib_by_version[version] = []
         try:
+            # cleanup_latex đã chuẩn hóa toán; gọi normalize_math thêm chỉ là một lượt quét
+            # regex thừa (đã đo: không đổi output).
             cleaned = latex_cleanup.cleanup_latex(text)
-            if not degraded:
-                cleaned = latex_cleanup.normalize_math(cleaned)
-            nodes = tree_builder.build_tree(cleaned, version)
+            nodes = tree_builder.build_tree(cleaned, version, title=paper_title)
         except Exception as exc:
             logger.exception("%s v%d: cleanup/tree loi", arxiv_id, version)
             result.stage = result.stage or "tree"
@@ -308,7 +340,7 @@ def process_paper_m2(
     if degraded:
         output = payload
     else:
-        output = dedup.dedup_fulltext(payload, key_map or None)
+        output = dedup.dedup_fulltext(payload, key_map or None, assume_clean=True)
         result.n_duplicate_nodes_merged = max(len(elements) - len(output["elements"]), 0)
     result.nodes_by_kind = dict(kinds)
 
@@ -589,6 +621,10 @@ class PaperWorker:
         self._context = multiprocessing.get_context("spawn")
         self._process: Any = None
         self._conn: Any = None
+        self._busy = False
+        self._current_id = ""
+        self._sent_at = 0.0
+        self._pending_failure: dict | None = None
         self._start()
 
     def _start(self) -> None:
@@ -600,23 +636,55 @@ class PaperWorker:
         self._process.start()
         child_conn.close()
         self._conn = parent_conn
+        self._busy = False
+        self._current_id = ""
+        self._sent_at = 0.0
+        self._pending_failure = None
 
-    def run(
-        self, paper_dir: Path, arxiv_id: str, out_dir: Path, timeout: float
-    ) -> dict | None:
-        """Gửi một bài cho worker; trả dict kết quả, hoặc ``None`` nếu vượt ``timeout``.
-
-        Worker chết giữa chừng (OOM-kill, crash) được phát hiện qua ``is_alive``/``EOFError``;
-        bài gây chết được trả ``failed`` (stage ``worker``) và worker được dựng lại cho bài kế
-        tiếp, thay vì để ``BrokenPipeError`` biến mọi bài sau thành ``failed`` vĩnh viễn.
-        """
+    def submit(self, paper_dir: Path, arxiv_id: str, out_dir: Path) -> None:
+        """Gửi bài cho worker mà KHÔNG chờ kết quả (dùng để chạy nhiều worker song song)."""
+        if self._busy:
+            raise RuntimeError("worker dang xu ly bai khac")
         if self._conn is None or self._process is None or not self._process.is_alive():
             self._kill()
             self._start()
+        self._busy = True
+        self._current_id = arxiv_id
+        self._sent_at = time.monotonic()
+        self._pending_failure = None
         try:
             self._conn.send((str(paper_dir), arxiv_id, str(out_dir)))
-            if self._conn.poll(timeout):
-                return self._conn.recv()
+        except (EOFError, OSError):
+            logger.error("%s: worker chet khi gui bai", arxiv_id)
+            self._kill()
+            self._busy = True
+            self._current_id = arxiv_id
+            self._sent_at = time.monotonic()
+            self._pending_failure = {
+                "arxiv_id": arxiv_id,
+                "status": STATUS_FAILED,
+                "stage": "worker",
+                "reason": "worker crash",
+            }
+
+    def collect(self, timeout: float) -> dict | None:
+        """Chờ bài đã gửi; ``None`` nếu vượt ``timeout`` (tính từ lúc ``submit``)."""
+        if not self._busy:
+            return None
+        arxiv_id = self._current_id
+        if self._pending_failure is not None:
+            payload = self._pending_failure
+            self._pending_failure = None
+            self._busy = False
+            self._current_id = ""
+            return payload
+        remaining = max(timeout - (time.monotonic() - self._sent_at), 0.0)
+        try:
+            if self._conn is not None and self._conn.poll(remaining):
+                payload = self._conn.recv()
+                self._busy = False
+                self._current_id = ""
+                return payload
         except (EOFError, OSError):
             logger.error("%s: worker chet giua chung", arxiv_id)
             self._kill()
@@ -630,6 +698,13 @@ class PaperWorker:
         self._kill()
         return None
 
+    def run(
+        self, paper_dir: Path, arxiv_id: str, out_dir: Path, timeout: float
+    ) -> dict | None:
+        """Gửi một bài cho worker và chờ kết quả (API cũ, vẫn dùng cho 1 worker)."""
+        self.submit(paper_dir, arxiv_id, out_dir)
+        return self.collect(timeout)
+
     def _kill(self) -> None:
         """Kết thúc tiến trình worker hiện tại (terminate, rồi kill nếu còn sống)."""
         if self._process is not None:
@@ -642,10 +717,16 @@ class PaperWorker:
             self._conn.close()
         self._process = None
         self._conn = None
+        self._busy = False
+        self._current_id = ""
+        self._pending_failure = None
 
     def close(self) -> None:
-        """Dừng worker êm ái; kill nếu không thoát kịp."""
+        """Dừng worker êm ái; kill nếu không thoát kịp (đang bận thì kill luôn)."""
         if self._process is None:
+            return
+        if self._busy:
+            self._kill()
             return
         try:
             if self._conn is not None:
@@ -660,6 +741,28 @@ class PaperWorker:
                 self._conn.close()
             self._process = None
             self._conn = None
+
+
+class PaperWorkerPool:
+    """Nhóm worker CPU độc lập: gửi một lô bài rồi thu kết quả theo đúng thứ tự đầu vào."""
+
+    def __init__(self, settings: M2Settings, size: int, target: Any = _worker_loop) -> None:
+        """Dựng ``size`` tiến trình worker (mỗi tiến trình có pipe riêng)."""
+        self.size = max(1, size)
+        self.workers = [PaperWorker(settings, target=target) for _ in range(self.size)]
+
+    def submit(self, slot: int, paper_dir: Path, arxiv_id: str, out_dir: Path) -> None:
+        """Gửi bài cho worker ``slot``; không chờ kết quả."""
+        self.workers[slot].submit(paper_dir, arxiv_id, out_dir)
+
+    def collect(self, slot: int, timeout: float) -> dict | None:
+        """Thu kết quả của worker ``slot`` (timeout tính từ lúc ``submit``)."""
+        return self.workers[slot].collect(timeout)
+
+    def close(self) -> None:
+        """Dừng toàn bộ worker trong pool."""
+        for worker in self.workers:
+            worker.close()
 
 
 def _process_one(
@@ -708,10 +811,83 @@ class _RangeContext:
     retry_failed: bool = False
 
 
+def _record_result(
+    context: _RangeContext,
+    results: list[PaperResult],
+    buffer: list[dict],
+    index: int,
+    total: int,
+    arxiv_id: str,
+    result: PaperResult,
+    *,
+    resumed: bool = False,
+) -> None:
+    """Gộp một kết quả vào summary/checkpoint/log theo đúng thứ tự bài.
+
+    Bài resume chỉ đưa vào summary (có số liệu từ checkpoint), KHÔNG ghi lại checkpoint và
+    KHÔNG tính vào số đo của lần chạy này — giữ đúng hành vi trước khi có worker pool.
+    """
+    results.append(result)
+    if resumed:
+        logger.info("[%d/%d] %s -> bo qua (da xong tu truoc)", index, total, arxiv_id)
+        return
+    if context.profiler is not None:
+        context.profiler.record_paper(arxiv_id, result.seconds)
+    buffer.append(_checkpoint_record(context.id_start, context.id_end, result))
+    logger.info(
+        "[%d/%d] %s -> %s (%.1fs)",
+        index, total, arxiv_id, result.status, result.seconds,
+    )
+    if len(buffer) >= context.checkpoint_every:
+        _flush_checkpoint(context.paths.checkpoint, buffer)
+        buffer.clear()
+
+
+def _result_from_worker(
+    data: dict | None, arxiv_id: str, settings: M2Settings, started: float
+) -> PaperResult:
+    """Đổi payload của worker thành ``PaperResult`` (``None`` nghĩa là vượt timeout)."""
+    if data is None:
+        return PaperResult(
+            arxiv_id=arxiv_id,
+            status=STATUS_TIMEOUT,
+            stage="timeout",
+            reason=f"vuot {settings.paper_timeout_s}s",
+            seconds=time.perf_counter() - started,
+        )
+    try:
+        return _paper_result(data, arxiv_id)
+    except Exception as exc:
+        logger.exception("Payload worker khong hop le cho %s", arxiv_id)
+        return PaperResult(
+            arxiv_id=arxiv_id,
+            status=STATUS_FAILED,
+            stage="process",
+            reason=f"{type(exc).__name__}: {str(exc)[:300]}",
+            seconds=time.perf_counter() - started,
+        )
+
+
+def _drain_pool(
+    context: _RangeContext,
+    pool: PaperWorkerPool,
+    pending: list[tuple[int, str, float]],
+    results: list[PaperResult],
+    buffer: list[dict],
+    total: int,
+) -> None:
+    """Thu kết quả cả lô theo thứ tự bài đã gửi, rồi giải phóng các slot."""
+    for slot, (index, arxiv_id, started) in enumerate(pending):
+        data = pool.collect(slot, context.settings.paper_timeout_s)
+        result = _result_from_worker(data, arxiv_id, context.settings, started)
+        _record_result(context, results, buffer, index, total, arxiv_id, result)
+    pending.clear()
+
+
 def _process_range(
     context: _RangeContext, papers: list[tuple[str, Path]], done: dict[str, dict]
 ) -> tuple[list[PaperResult], int, bool]:
-    """Xử lý lần lượt các bài, ghi checkpoint; trả ``(kết quả, số bài resume, bị ngắt)``.
+    """Xử lý các bài (tuần tự hoặc theo lô worker CPU), ghi checkpoint theo thứ tự đầu vào.
 
     Chỉ ghi số đo thời gian cho bài THỰC SỰ chạy ở lần này (bài bỏ qua nhờ checkpoint không được
     tính) để ``avg_seconds_per_paper`` không bị kéo lệch.
@@ -720,31 +896,39 @@ def _process_range(
     resumed = 0
     buffer: list[dict] = []
     interrupted = False
-    worker = PaperWorker(context.settings) if context.settings.use_worker else None
+    n_workers = _pool_size(context.settings, len(papers))
+    worker = PaperWorker(context.settings) if n_workers == 1 else None
+    pool = PaperWorkerPool(context.settings, n_workers) if n_workers > 1 else None
+    pending: list[tuple[int, str, float]] = []  # (index, arxiv_id, lúc submit)
     try:
         for index, (arxiv_id, paper_dir) in enumerate(papers, start=1):
             previous = done.get(arxiv_id)
             if previous and _resume_skip(previous, context.retry_failed):
+                # Có bài resume ở giữa lô thì thu các bài đã gửi trước đó trước để.results
+                # vẫn đúng thứ tự đầu vào (checkpoint/summary không bị xáo trộn).
+                if pending:
+                    _drain_pool(context, pool, pending, results, buffer, len(papers))
                 resumed += 1
-                results.append(_result_from_record(previous, arxiv_id))
-                logger.info(
-                    "[%d/%d] %s -> bo qua (da xong tu truoc)", index, len(papers), arxiv_id
+                _record_result(
+                    context, results, buffer, index, len(papers), arxiv_id,
+                    _result_from_record(previous, arxiv_id), resumed=True,
                 )
                 continue
-            result = _process_one(
-                worker, paper_dir, arxiv_id, context.settings, context.paths.papers_out
-            )
-            results.append(result)
-            if context.profiler is not None:
-                context.profiler.record_paper(arxiv_id, result.seconds)
-            buffer.append(_checkpoint_record(context.id_start, context.id_end, result))
-            logger.info(
-                "[%d/%d] %s -> %s (%.1fs)",
-                index, len(papers), arxiv_id, result.status, result.seconds,
-            )
-            if len(buffer) >= context.checkpoint_every:
-                _flush_checkpoint(context.paths.checkpoint, buffer)
-                buffer.clear()
+
+            if pool is None:
+                result = _process_one(
+                    worker, paper_dir, arxiv_id, context.settings, context.paths.papers_out
+                )
+                _record_result(context, results, buffer, index, len(papers), arxiv_id, result)
+                continue
+
+            pool.submit(len(pending), paper_dir, arxiv_id, context.paths.papers_out)
+            pending.append((index, arxiv_id, time.monotonic()))
+            if len(pending) >= pool.size:
+                _drain_pool(context, pool, pending, results, buffer, len(papers))
+
+        if pending and pool is not None:
+            _drain_pool(context, pool, pending, results, buffer, len(papers))
     except KeyboardInterrupt:
         interrupted = True
         logger.warning("Da dung theo yeu cau; checkpoint da duoc ghi.")
@@ -753,6 +937,8 @@ def _process_range(
             _flush_checkpoint(context.paths.checkpoint, buffer)
         if worker is not None:
             worker.close()
+        if pool is not None:
+            pool.close()
     return results, resumed, interrupted
 
 
@@ -864,6 +1050,7 @@ def build_summary(
 def run_stage(args: argparse.Namespace) -> int:
     """Chạy M2 trên dải bài M1 đã tải, có checkpoint/resume, và xuất ``summary_stats_m2``.
 
+
     Args:
         args: Namespace từ ``build_parser`` (hoặc do ``main.py`` dựng với các trường tương ứng).
 
@@ -872,6 +1059,8 @@ def run_stage(args: argparse.Namespace) -> int:
         vào, ``EXIT_INTERRUPTED`` khi người dùng Ctrl+C (checkpoint + summary đã được flush).
     """
     settings = M2Settings.from_config(args.config)
+    if getattr(args, "workers", None) is not None:
+        settings = settings.model_copy(update={"n_workers": int(args.workers)})
     if getattr(args, "no_worker", False):
         settings = settings.model_copy(update={"use_worker": False})
     paths = M2Paths.build(args.name, args.data_root, args.processed_root, args.reports)
@@ -941,6 +1130,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Khi resume, thu lai cac bai status failed (mac dinh bo qua)",
     )
     add("--no_worker", action="store_true", help="Xu ly bai ngay trong tien trinh chinh (bo timeout)")
+    add(
+        "--workers",
+        type=int,
+        default=None,
+        help="So worker CPU song song (mac dinh 4, toi da cpu_count-1)",
+    )
     return parser
 
 
@@ -952,6 +1147,9 @@ def _validate(args: argparse.Namespace) -> str | None:
         return str(exc)
     if args.limit is not None and args.limit <= 0:
         return "--limit phai > 0"
+    workers = getattr(args, "workers", None)
+    if workers is not None and workers <= 0:
+        return "--workers phai > 0"
     return None
 
 
@@ -981,6 +1179,7 @@ __all__ = [
     "M2Settings",
     "PaperResult",
     "PaperWorker",
+    "PaperWorkerPool",
     "build_parser",
     "build_summary",
     "id_range_key",

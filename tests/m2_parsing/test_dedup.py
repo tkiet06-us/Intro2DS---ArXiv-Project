@@ -295,6 +295,27 @@ def test_dedup_fulltext_compares_content_after_cleanup():
     }
 
 
+def test_dedup_fulltext_assume_clean_skips_cleanup():
+    """Pipeline nội bộ đã cleanup: assume_clean=True so khớp đúng content đã sạch."""
+    data = _two_version_hierarchy()
+    dirty = "Shared\\vspace{1em} sentence."
+    clean = "Shared sentence."
+    data["elements"]["pub#v1-s1"] = dirty
+    data["elements"]["pub#v2-s1"] = clean
+
+    default = dedup_fulltext(data)
+    assumed = dedup_fulltext(data, assume_clean=True)
+
+    # Mặc định cleanup để so khớp nên gộp hai bản thành một.
+    assert set(default["elements"]) == {
+        "pub#root1", "pub#h1", "pub#s1", "pub#s2", "pub#root2", "pub#s2-2"
+    }
+    # assume_clean=True bỏ cleanup: hai chuỗi khác nhau thì không gộp.
+    assert "pub#s1-2" in assumed["elements"]
+    assert assumed["elements"]["pub#s1"] == dirty
+    assert assumed["elements"]["pub#s1-2"] == clean
+
+
 def test_dedup_fulltext_falls_back_to_text_list():
     assert dedup_fulltext(["Same text.", "Same text.", "Other text."]) == [
         "Same text.",

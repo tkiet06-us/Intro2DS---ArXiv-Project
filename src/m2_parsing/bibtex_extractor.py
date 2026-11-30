@@ -60,7 +60,7 @@ _EMPHASIS_START_RE = re.compile(
 )
 _TEX_EM_START_RE = re.compile(r"\{\s*\\(?:em|it)\s+", re.IGNORECASE)
 _FORMAT_START_RE = re.compile(
-    r"\\(?:emph|textit|textbf|textsc|texttt|textrm|textsf|underline|mbox|url)\s*\{",
+    r"\\(?:emph|textit|textbf|textsc|texttt|textrm|textsf|textnormal|textup|textsl|text|underline|mbox|url)\s*\{",
     re.IGNORECASE,
 )
 _QUOTED_TITLE_RE = re.compile(
@@ -507,6 +507,10 @@ def _is_valid_title(
         return False
     t = title.strip()
     if len(t) < 2:
+        return False
+    # Bài kiểu REVTeX/AAS \bibitem không có title; parser plain-text có thể
+    # nhầm họ tên viết tắt (ví dụ "A. A", "M. J") thành title.
+    if re.fullmatch(r"(?:[A-Za-z]\.?)(?:\s+[A-Za-z]\.?)+", t):
         return False
     # Thuần chữ số hoặc số kèm dấu ngắt (volume, pages, issue)
     if re.fullmatch(r"[\d\s\(\)\-\–\:\,\.]+", t):

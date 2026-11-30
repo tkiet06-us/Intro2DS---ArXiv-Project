@@ -338,6 +338,21 @@ def test_no_worker_propagates_to_m2(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert seen["m2"].no_worker is True  # type: ignore[attr-defined]
 
 
+def test_workers_propagates_to_m2(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """``--workers N`` được chuyển tiếp xuống M2 để đặt số CPU worker."""
+    seen: dict[str, object] = {}
+
+    def fake_stage(args: object) -> int:
+        seen["m2"] = args
+        return run_m2.EXIT_OK
+
+    monkeypatch.setattr(run_m2, "run_stage", fake_stage)
+
+    argv = _base_argv(tmp_path, "m2") + ["--workers", "3"]
+    assert runner.main(argv) == runner.EXIT_OK
+    assert seen["m2"].workers == 3  # type: ignore[attr-defined]
+
+
 def test_all_stops_when_m1_fails_hard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """M1 lỗi nặng (mã >= 2) -> dừng, không chạy M2, exit 1."""
     monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: run_m1.EXIT_DISCOVERY)
