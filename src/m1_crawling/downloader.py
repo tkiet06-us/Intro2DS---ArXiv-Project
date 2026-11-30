@@ -22,238 +22,33 @@ import logging
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
 
 import requests
 
 from src.common.utils_io import write_json
-from src.m1_crawling.limits import MAX_DOWNLOAD_BYTES, limit
+from src.m1_crawling.fetch_sinks import Attempt, FileSink, MemorySink, Telemetry
+from src.m1_crawling.fetch_types import (
+    ALLOWED_HOST,
+    CHUNK_BYTES,
+    DEFAULT_TIMEOUT,
+    MAX_REDIRECTS,
+    MIN_DELAY_S,
+    PDF_CONTENT_TYPE,
+    REDIRECT_CODES,
+    RETRY_BACKOFF_S,
+    CrawlBlockedError,
+    FetchError,
+    FetchResult,
+    ForbiddenRedirectError,
+    TooLargeError,
+    meta_path,
+    part_path,
+)
+from src.m1_crawling.limits import MAX_DOWNLOAD_BYTES
 
 logger = logging.getLogger(__name__)
-
-__all__ = [
-    "ALLOWED_HOST",
-    "DEFAULT_TIMEOUT",
-    "MAX_DOWNLOAD_BYTES",
-    "MAX_REDIRECTS",
-    "MIN_DELAY_S",
-    "RETRY_BACKOFF_S",
-    "CrawlBlockedError",
-    "FetchError",
-    "FetchResult",
-    "ForbiddenRedirectError",
-    "PoliteFetcher",
-    "TooLargeError",
-    "meta_path",
-    "part_path",
-]
-
-MIN_DELAY_S = 3.0  # quy định arXiv: tối thiểu 3 giây giữa hai request
-RETRY_BACKOFF_S = (4.0, 5.0)  # chờ trước mỗi lần thử lại (lỗi mạng, HTTP 5xx, 429)
-# (timeout kết nối, timeout đọc). Đọc treo quá 30 giây thì cắt và tải tiếp bằng Range, thay vì
-# ngồi chờ 120 giây như trước (số đo cho thấy phần lớn thời gian thử lại là thời gian treo).
-DEFAULT_TIMEOUT = (15.0, 30.0)
-CHUNK_BYTES = 1 << 16  # 64 KB mỗi khối ghi xuống đĩa
-MAX_ATTEMPT_LOG = 20  # số lần thử tối đa được ghi chi tiết cho một URL
-PDF_CONTENT_TYPE = "application/pdf"
-
-# Redirect: chỉ đi theo khi vẫn ở export.arxiv.org (arxiv.org sẽ bị khóa IP).
-ALLOWED_HOST = "export.arxiv.org"
-MAX_REDIRECTS = 3
-_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
-
-
-# ---------------------------------------------------------------------------
-# Lỗi
-# ---------------------------------------------------------------------------
-
-
-class CrawlBlockedError(RuntimeError):
-    """arXiv trả HTTP 403: có nguy cơ bị khóa IP, phải dừng toàn bộ chương trình."""
-
-
-class FetchError(RuntimeError):
-    """Tải thất bại sau khi đã thử lại (lỗi tạm thời, version sẽ được thử lại sau).
-
-    Attributes:
-        attempts: Số request đã gửi.
-        attempt_log: Chi tiết từng lần thử (xem ``FetchResult.attempt_log``).
-        wait_seconds: Tổng thời gian ngủ (delay + backoff).
-        transfer_seconds: Tổng thời gian có kết nối mở.
-    """
-
-    attempts: int = 0
-    wait_seconds: float = 0.0
-    transfer_seconds: float = 0.0
-
-    def __init__(self, *args: object) -> None:
-        super().__init__(*args)
-        self.attempt_log: list[dict] = []
-
-
-class TooLargeError(FetchError):
-    """Nguồn vượt ``MAX_DOWNLOAD_BYTES``: thử lại cũng vô ích -> record rỗng ``too_large``.
-
-    Attributes:
-        downloaded: Số byte đã nhận được trước khi dừng.
-    """
-
-    def __init__(self, message: str, downloaded: int = 0) -> None:
-        super().__init__(message)
-        self.downloaded = downloaded
-
-
-class ForbiddenRedirectError(FetchError):
-    """Server chuyển hướng sang host khác ``export.arxiv.org``: không đi theo."""
-
-
-# ---------------------------------------------------------------------------
-# Kết quả và nơi chứa body
-# ---------------------------------------------------------------------------
-
-
-@dataclass
-class FetchResult:
-    """Kết quả một lần tải (đã gồm các lần thử lại).
-
-    Attributes:
-        status_code: Mã HTTP cuối cùng.
-        body: Nội dung khi gọi ``get`` (rỗng khi 404/410 và khi gọi ``download``).
-        content_type: Header Content-Type nếu có.
-        attempts: Số request đã gửi cho URL này.
-        seconds: Tổng thời gian tính cả thời gian chờ delay và thử lại.
-        path: File đã tải xong (chỉ có khi gọi ``download`` và có body).
-        size: Số byte của body đã nhận.
-        content_length: Kích thước server công bố (Content-Length/Content-Range), nếu biết.
-        body_skipped: True khi cố ý KHÔNG tải body (version chỉ có PDF).
-        wait_seconds: Tổng thời gian ngủ (delay + backoff).
-        transfer_seconds: Tổng thời gian có kết nối mở.
-        attempt_log: Tối đa ``MAX_ATTEMPT_LOG`` phần tử ``{error, bytes, seconds}``, mỗi lần thử
-            một phần tử (``error`` là None nếu lần đó thành công).
-    """
-
-    status_code: int
-    body: bytes
-    content_type: str | None
-    attempts: int
-    seconds: float
-    path: Path | None = None
-    size: int = 0
-    content_length: int | None = None
-    body_skipped: bool = False
-    wait_seconds: float = 0.0
-    transfer_seconds: float = 0.0
-    attempt_log: list[dict] = field(default_factory=list)
-
-    def to_meta(self) -> dict:
-        """Phần mô tả (không gồm body) để ghi ra ``.meta.json`` cạnh file đã tải."""
-        return {
-            "http_status": self.status_code,
-            "content_type": self.content_type,
-            "attempts": self.attempts,
-            "seconds": round(self.seconds, 2),
-            "content_length": self.content_length,
-            "size": self.size,
-            "wait_seconds": round(self.wait_seconds, 2),
-            "transfer_seconds": round(self.transfer_seconds, 2),
-            "attempt_log": self.attempt_log,
-        }
-
-
-@dataclass
-class _Telemetry:
-    """Số đo cộng dồn qua các lần thử của MỘT URL."""
-
-    attempts: int = 0
-    wait_seconds: float = 0.0
-    transfer_seconds: float = 0.0
-    attempt_log: list[dict] = field(default_factory=list)
-
-    def record(self, error: str | None, n_bytes: int, seconds: float) -> None:
-        self.transfer_seconds += seconds
-        if len(self.attempt_log) < MAX_ATTEMPT_LOG:
-            self.attempt_log.append(
-                {"error": error, "bytes": n_bytes, "seconds": round(seconds, 2)}
-            )
-
-    def attach(self, exc: FetchError) -> FetchError:
-        exc.attempts = self.attempts
-        exc.wait_seconds = self.wait_seconds
-        exc.transfer_seconds = self.transfer_seconds
-        exc.attempt_log = self.attempt_log
-        return exc
-
-
-class _MemorySink:
-    """Giữ body trong RAM (cho ``get``: chỉ dùng với response nhỏ như arXiv API)."""
-
-    def __init__(self) -> None:
-        self.buffer = bytearray()
-
-    def size(self) -> int:
-        return len(self.buffer)
-
-    def reset(self) -> None:
-        self.buffer.clear()
-
-    def append(self, chunks: "Callable[[], object]", max_bytes: int) -> None:
-        for chunk in chunks():
-            self.buffer.extend(chunk)
-            if len(self.buffer) > max_bytes:
-                raise TooLargeError("file tai ve qua lon", downloaded=len(self.buffer))
-
-
-class _FileSink:
-    """Ghi body thẳng xuống file ``.part`` (cho ``download``)."""
-
-    def __init__(self, part: Path) -> None:
-        self.part = part
-
-    def size(self) -> int:
-        try:
-            return self.part.stat().st_size
-        except OSError:
-            return 0
-
-    def reset(self) -> None:
-        self.part.unlink(missing_ok=True)
-
-    def append(self, chunks: "Callable[[], object]", max_bytes: int) -> None:
-        total = self.size()
-        self.part.parent.mkdir(parents=True, exist_ok=True)
-        with self.part.open("ab") as handle:
-            for chunk in chunks():
-                handle.write(chunk)
-                total += len(chunk)
-                if total > max_bytes:
-                    raise TooLargeError("file tai ve qua lon", downloaded=total)
-
-
-@dataclass
-class _Attempt:
-    """Kết quả MỘT lần gửi request (chưa quyết định có thử lại hay không)."""
-
-    done: FetchResult | None = None  # có giá trị: xong, trả về luôn
-    error: str = "khong ro"
-    retry_after: float | None = None
-    quiet: bool = False  # lỗi đứt kết nối thường gặp: không cần log ồn ào
-
-
-def part_path(dest: Path) -> Path:
-    """File tải dở tương ứng với ``dest`` (``x.src`` -> ``x.part``)."""
-    return dest.with_suffix(".part")
-
-
-def meta_path(dest: Path) -> Path:
-    """File mô tả tương ứng với ``dest`` (``x.src`` -> ``x.meta.json``)."""
-    return dest.with_suffix(".meta.json")
-
-
-# ---------------------------------------------------------------------------
-# Bộ tải
-# ---------------------------------------------------------------------------
 
 
 class PoliteFetcher:
@@ -312,7 +107,7 @@ class PoliteFetcher:
         with self._lock:
             self._last_sent = self._clock()
 
-    def _wait_turn(self, telemetry: _Telemetry | None = None) -> None:
+    def _wait_turn(self, telemetry: Telemetry | None = None) -> None:
         """Ngủ cho đủ ``delay`` giây kể từ lúc request trước được gửi đi."""
         if self._last_sent is None:
             return
@@ -323,7 +118,7 @@ class PoliteFetcher:
                 telemetry.wait_seconds += remaining
 
     def _request(
-        self, url: str, headers: dict | None = None, telemetry: _Telemetry | None = None
+        self, url: str, headers: dict | None = None, telemetry: Telemetry | None = None
     ) -> requests.Response:
         """Gửi GET, KHÔNG để ``requests`` tự đi theo redirect.
 
@@ -343,7 +138,7 @@ class PoliteFetcher:
             response = self.session.get(
                 current, headers=headers, stream=True, timeout=self._timeout, allow_redirects=False
             )
-            if response.status_code not in _REDIRECT_CODES:
+            if response.status_code not in REDIRECT_CODES:
                 return response
             location = response.headers.get("Location", "")
             response.close()
@@ -359,14 +154,14 @@ class PoliteFetcher:
     def _attempt(
         self,
         url: str,
-        sink: "_MemorySink | _FileSink",
-        telemetry: _Telemetry,
+        sink: "MemorySink | FileSink",
+        telemetry: Telemetry,
         skip_pdf_body: bool,
-    ) -> _Attempt:
+    ) -> Attempt:
         """Gửi MỘT request (gọi khi đang giữ khóa) và đọc body vào ``sink``.
 
         Returns:
-            ``_Attempt`` có ``done`` nếu xong; ngược lại mô tả lỗi tạm thời để vòng ngoài thử lại.
+            ``Attempt`` có ``done`` nếu xong; ngược lại mô tả lỗi tạm thời để vòng ngoài thử lại.
 
         Raises:
             CrawlBlockedError: HTTP 403.
@@ -384,15 +179,15 @@ class PoliteFetcher:
                 raise CrawlBlockedError(f"HTTP 403 khi tai {url}")
             if status in (404, 410):
                 sink.reset()
-                return _Attempt(done=FetchResult(status, b"", None, 0, 0.0))
+                return Attempt(done=FetchResult(status, b"", None, 0, 0.0))
             if status == 416 and have:
                 # File .part dài hơn/bằng file thật (hoặc server đổi nội dung): bỏ, tải lại từ đầu.
                 sink.reset()
-                return _Attempt(error="HTTP 416 (Range khong hop le, tai lai tu dau)")
+                return Attempt(error="HTTP 416 (Range khong hop le, tai lai tu dau)")
             if status not in (200, 206):
                 if status == 429 or status >= 500:
                     header = str(response.headers.get("Retry-After", ""))
-                    return _Attempt(
+                    return Attempt(
                         error=f"HTTP {status}",
                         retry_after=float(header) if header.isdigit() else None,
                     )
@@ -408,7 +203,7 @@ class PoliteFetcher:
                 if skip_pdf_body and str(content_type or "").lower().startswith(PDF_CONTENT_TYPE):
                     # Version chỉ có PDF: không có gì để giữ lại, đóng luôn, khỏi tải body.
                     sink.reset()
-                    return _Attempt(
+                    return Attempt(
                         done=FetchResult(
                             200,
                             b"",
@@ -429,12 +224,12 @@ class PoliteFetcher:
                 total = int(tail) if tail.isdigit() and is_raw else None
             sink.append(
                 lambda: response.iter_content(chunk_size=CHUNK_BYTES),
-                limit("MAX_DOWNLOAD_BYTES"),
+                MAX_DOWNLOAD_BYTES,
             )
             size = sink.size()
             if total is not None and size < total:
                 raise requests.exceptions.ChunkedEncodingError(f"tai thieu: {size}/{total} byte")
-            return _Attempt(
+            return Attempt(
                 done=FetchResult(200, b"", content_type, 0, 0.0, size=size, content_length=total)
             )
         finally:
@@ -443,7 +238,7 @@ class PoliteFetcher:
     def _fetch(
         self,
         url: str,
-        sink: "_MemorySink | _FileSink",
+        sink: "MemorySink | FileSink",
         max_total_seconds: float | None,
         skip_pdf_body: bool,
     ) -> FetchResult:
@@ -453,20 +248,20 @@ class PoliteFetcher:
         (b) quá ``max_total_seconds`` (None = không giới hạn), (c) vượt ``MAX_DOWNLOAD_BYTES``.
         """
         started = self._clock()
-        telemetry = _Telemetry()
+        telemetry = Telemetry()
         best = sink.size()  # số byte lớn nhất từng đạt (tính cả file .part có sẵn)
         stalls = 0  # số lần thử liên tiếp KHÔNG tiến triển
         while True:
             telemetry.attempts += 1
             before = sink.size()
-            outcome = _Attempt()
+            outcome = Attempt()
             with self._lock:
                 self._wait_turn(telemetry)
                 opened = self._clock()
                 try:
                     outcome = self._attempt(url, sink, telemetry, skip_pdf_body)
                 except requests.RequestException as exc:
-                    outcome = _Attempt(
+                    outcome = Attempt(
                         error=f"{type(exc).__name__}: {str(exc)[:120]}",
                         quiet=isinstance(exc, requests.exceptions.ChunkedEncodingError),
                     )
@@ -531,7 +326,7 @@ class PoliteFetcher:
             FetchError: Hết lượt thử, mã HTTP không thử lại được, redirect bị cấm.
             TooLargeError: Vượt ``MAX_DOWNLOAD_BYTES``.
         """
-        sink = _MemorySink()
+        sink = MemorySink()
         result = self._fetch(url, sink, max_total_seconds, skip_pdf_body=False)
         if result.status_code == 200:
             result.body = bytes(sink.buffer)
@@ -562,7 +357,7 @@ class PoliteFetcher:
         dest = Path(dest)
         part, meta = part_path(dest), meta_path(dest)
         dest.unlink(missing_ok=True)  # được gọi nghĩa là cần bản mới; không dùng lại file cũ
-        result = self._fetch(url, _FileSink(part), max_total_seconds, skip_pdf_body=True)
+        result = self._fetch(url, FileSink(part), max_total_seconds, skip_pdf_body=True)
         if result.status_code != 200 or result.body_skipped:
             part.unlink(missing_ok=True)
             meta.unlink(missing_ok=True)

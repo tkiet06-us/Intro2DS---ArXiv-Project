@@ -17,8 +17,19 @@ from pathlib import Path
 import pytest
 import requests
 
-from src.m1_crawling import crawler, discovery, downloader, extractor
+from src.m1_crawling import (
+    crawl_loop,
+    crawl_settings,
+    discovery_ids,
+    downloader,
+    extract_pipeline,
+    extract_stream,
+    extractor,
+    fetch_types,
+    version_writer,
+)
 from src.m1_crawling.profiler import MB, Profiler
+from tests.m1_crawling.helpers import patch_attr
 from tests.m1_crawling.test_crawler import (
     BIB,
     PNG,
@@ -65,8 +76,8 @@ def test_download_streams_to_disk_and_writes_meta_before_final_name(tmp_path: Pa
     result = fetcher.download(URL, dest)
     assert result.path == dest and result.body == b""  # body không nằm trong RAM
     assert dest.read_bytes() == body and result.size == len(body)
-    assert not crawler.part_path(dest).exists()
-    meta = json.loads(crawler.meta_path(dest).read_text(encoding="utf-8"))
+    assert not fetch_types.part_path(dest).exists()
+    meta = json.loads(fetch_types.meta_path(dest).read_text(encoding="utf-8"))
     assert meta["http_status"] == 200 and meta["attempts"] == 1 and meta["url"] == URL
     assert meta["content_type"] == "application/x-eprint-tar"
 
@@ -92,7 +103,7 @@ def test_download_resumes_part_file_left_by_a_killed_process(tmp_path: Path):
     """Tiến trình trước bị tắt giữa chừng: lần chạy mới tải TIẾP từ kích thước file .part."""
     body = b"0123456789"
     dest = tmp_path / "x.src"
-    crawler.part_path(dest).write_bytes(body[:6])
+    fetch_types.part_path(dest).write_bytes(body[:6])
     script = lambda url, n: FakeResponse(  # noqa: E731
         status=206, body=body[6:], headers={"Content-Range": "bytes 6-9/10"}
     )
@@ -105,12 +116,12 @@ def test_download_resumes_part_file_left_by_a_killed_process(tmp_path: Path):
 def test_download_restarts_when_server_ignores_range_or_range_is_stale(tmp_path: Path):
     body = b"0123456789"
     dest = tmp_path / "x.src"
-    crawler.part_path(dest).write_bytes(b"cu-")
+    fetch_types.part_path(dest).write_bytes(b"cu-")
     fetcher, _, _ = make_fetcher(lambda url, n: FakeResponse(body=body))  # 200: gửi lại từ đầu
     fetcher.download(URL, dest)
     assert dest.read_bytes() == body
 
-    crawler.part_path(dest).write_bytes(body + b"thua")  # .part dài hơn file thật -> 416
+    fetch_types.part_path(dest).write_bytes(body + b"thua")  # .part dài hơn file thật -> 416
 
     def script(url, n):
         return FakeResponse(status=416) if n == 1 else FakeResponse(body=body)
@@ -119,7 +130,7 @@ def test_download_restarts_when_server_ignores_range_or_range_is_stale(tmp_path:
     fetcher.download(URL, dest)
     assert dest.read_bytes() == body and range_of(session, 1) is None
 
-    crawler.part_path(dest).write_bytes(b"abc")  # Content-Range lệch: bỏ .part, tải lại
+    fetch_types.part_path(dest).write_bytes(b"abc")  # Content-Range lệch: bỏ .part, tải lại
 
     def lech(url, n):
         if n == 1:
@@ -132,13 +143,13 @@ def test_download_restarts_when_server_ignores_range_or_range_is_stale(tmp_path:
 
 
 def test_download_too_large_removes_part_file(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(crawler, "MAX_DOWNLOAD_BYTES", 10)
+    patch_attr(monkeypatch, "MAX_DOWNLOAD_BYTES", 10)
     fetcher, _, _ = make_fetcher(lambda url, n: FakeResponse(body=b"x" * 100))
     dest = tmp_path / "x.src"
-    with pytest.raises(crawler.TooLargeError) as info:
+    with pytest.raises(fetch_types.TooLargeError) as info:
         fetcher.download(URL, dest)
     assert info.value.downloaded == 100 and info.value.attempts == 1
-    assert not dest.exists() and not crawler.part_path(dest).exists()
+    assert not dest.exists() and not fetch_types.part_path(dest).exists()
 
 
 def test_only_one_request_at_a_time_across_threads():
@@ -156,7 +167,7 @@ def test_only_one_request_at_a_time_across_threads():
             active[0] -= 1
             return FakeResponse(body=b"x")
 
-    fetcher = crawler.PoliteFetcher(
+    fetcher = downloader.PoliteFetcher(
         "UA", 3.0, session=SlowSession(None), sleep=clock.sleep, clock=clock.monotonic
     )
     threads = [
@@ -214,7 +225,7 @@ def test_real_http_download_resumes_with_range_and_skips_pdf_body(tmp_path: Path
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         base = f"http://127.0.0.1:{server.server_address[1]}"
-        fetcher = crawler.PoliteFetcher("UA", 3.0, sleep=lambda _s: None, backoff=(0.0,))
+        fetcher = downloader.PoliteFetcher("UA", 3.0, sleep=lambda _s: None, backoff=(0.0,))
         result = fetcher.download(f"{base}/src/tar", tmp_path / "a.src")
         pdf = fetcher.download(f"{base}/src/pdf", tmp_path / "b.src")
     finally:
@@ -272,11 +283,11 @@ def test_read_timeout_defaults_to_30_seconds_and_comes_from_config(tmp_path: Pat
         "crawler:\n  timeout_read: 12\n  extract_workers: 2\n  max_spool_gb: 0.5\n",
         encoding="utf-8",
     )
-    settings = crawler.CrawlerSettings.from_config(config)
+    settings = crawl_settings.CrawlerSettings.from_config(config)
     assert (settings.timeout_read, settings.extract_workers) == (12.0, 2)
     assert settings.max_spool_gb == 0.5
     assert settings.make_fetcher("a@b.c")._timeout == (15.0, 12.0)
-    assert crawler.CrawlerSettings.from_config(tmp_path / "khong-co.yaml").timeout_read == 30.0
+    assert crawl_settings.CrawlerSettings.from_config(tmp_path / "khong-co.yaml").timeout_read == 30.0
 
 
 def test_every_attempt_is_logged_with_wait_and_transfer_time(tmp_path: Path):
@@ -323,7 +334,7 @@ def test_attempt_log_is_capped():
     fetcher, _, _ = make_fetcher(script)
     result = fetcher.get(URL)
     assert result.body == body and result.attempts == 40
-    assert len(result.attempt_log) == downloader.MAX_ATTEMPT_LOG
+    assert len(result.attempt_log) == fetch_types.MAX_ATTEMPT_LOG
 
 
 # ---------------------------------------------------------------- Pha 5: 3 giây tính từ lúc gửi
@@ -341,7 +352,7 @@ def timed_fetcher(request_seconds: float):
 
     session = TimedSession(lambda url, n: FakeResponse(body=b"x"))
     session.sent = []
-    fetcher = crawler.PoliteFetcher(
+    fetcher = downloader.PoliteFetcher(
         "UA", 3.0, session=session, sleep=clock.sleep, clock=clock.monotonic
     )
     return fetcher, session, clock
@@ -378,7 +389,7 @@ def test_delay_from_send_also_applies_to_retries_and_redirects():
     sent = []
     real_get = session.get
     session.get = lambda url, **kw: (sent.append(clock.now), real_get(url, **kw))[1]
-    fetcher = crawler.PoliteFetcher(
+    fetcher = downloader.PoliteFetcher(
         "UA", 3.0, session=session, sleep=clock.sleep, clock=clock.monotonic, backoff=(0.5,),
     )  # fmt: skip
     assert fetcher.get(URL).body == b"ok"
@@ -441,7 +452,7 @@ FIXTURES = {
 def via_path(tmp_path: Path, data: bytes):
     src, dest = tmp_path / "goi.src", tmp_path / "tmp"
     src.write_bytes(data)
-    result = extractor.extract_from_path(src, dest)
+    result = extract_stream.extract_from_path(src, dest)
     on_disk = {
         path.relative_to(dest).as_posix(): path.read_bytes()
         for path in dest.rglob("*")
@@ -474,7 +485,7 @@ def test_streaming_extractor_matches_the_in_memory_one(tmp_path: Path, name: str
 def test_streaming_extractor_matches_under_tight_limits(
     tmp_path: Path, monkeypatch, limit_name: str, value: int, name: str
 ):
-    monkeypatch.setattr(crawler, limit_name, value)
+    patch_attr(monkeypatch, limit_name, value)
     old = extractor.extract_tex_sources(FIXTURES[name])
     new, on_disk = via_path(tmp_path, FIXTURES[name])
     assert (new.status, new.reason, new.size_before) == (old.status, old.reason, old.size_before)
@@ -484,14 +495,14 @@ def test_streaming_extractor_matches_under_tight_limits(
 def test_single_gz_is_decompressed_in_blocks_not_into_ram(tmp_path: Path, monkeypatch):
     """File .gz đơn lớn: không có lần read() nào lấy cả file (trần 1 MB mỗi khối)."""
     sizes: list[int] = []
-    real = extractor._read_block
+    real = extract_stream._read_block
 
     def spy(reader, size):
         block = real(reader, size)
         sizes.append(len(block))
         return block
 
-    monkeypatch.setattr(extractor, "_read_block", spy)
+    patch_attr(monkeypatch, "_read_block", spy)
     # base64 để nội dung khó nén nhưng không chứa byte NUL (có NUL sẽ bị coi là nhị phân).
     payload = b"\\documentclass{a}\n" + base64.b64encode(os.urandom(4 * 1024 * 1024))
     result, on_disk = via_path(tmp_path, gzip.compress(payload, compresslevel=1))
@@ -505,13 +516,13 @@ def test_disk_write_error_is_not_mistaken_for_a_corrupt_archive(tmp_path: Path):
     src, dest = tmp_path / "goi.src", tmp_path / "tmp"
     src.write_bytes(make_tar_gz({"a.tex": TEX, "a.tex/b.tex": TEX}))
     with pytest.raises(OSError):
-        extractor.extract_from_path(src, dest)
+        extract_stream.extract_from_path(src, dest)
 
 
 def test_write_version_accepts_a_staged_directory(tmp_path: Path):
-    staged = extractor.staging_dir(tmp_path, 3)
+    staged = version_writer.staging_dir(tmp_path, 3)
     (staged / "main.tex").write_bytes(TEX)
-    extractor.write_version(tmp_path, 3, staged)
+    version_writer.write_version(tmp_path, 3, staged)
     assert (tmp_path / "v3" / "main.tex").read_bytes() == TEX and not staged.exists()
 
 
@@ -519,9 +530,9 @@ def test_write_version_accepts_a_staged_directory(tmp_path: Path):
 def test_spool_is_empty_and_removed_after_a_clean_run(tmp_path: Path):
     out, spool = tmp_path / "out", tmp_path / "spool"
     run_crawl(out, spool_dir=spool)
-    assert not spool.exists() and not (out / crawler.SPOOL_DIRNAME).exists()
+    assert not spool.exists() and not (out / crawl_settings.SPOOL_DIRNAME).exists()
     run_crawl(tmp_path / "mac-dinh")  # không chỉ định: dùng <out>/.spool rồi dọn
-    assert not (tmp_path / "mac-dinh" / crawler.SPOOL_DIRNAME).exists()
+    assert not (tmp_path / "mac-dinh" / crawl_settings.SPOOL_DIRNAME).exists()
 
 
 EXPECTED_VERSIONS = [("2506.00788", 1), ("2506.00788", 2), ("2506.00789", 1), ("hep-th/9901001", 1)]
@@ -535,7 +546,7 @@ def test_extraction_runs_on_a_background_thread_and_results_arrive_in_order(
     tự ghi dòng của mình khi xong; load_log_state đọc theo (bài, version) nên không cần."""
     names: list[str] = []
     handled: list[tuple[str, int]] = []
-    real_extract, real_progress = crawler.extract_from_path, crawler._log_progress
+    real_extract, real_progress = extract_stream.extract_from_path, crawl_loop._log_progress
 
     def spy_extract(path, dest_tmp):
         names.append(threading.current_thread().name)
@@ -545,8 +556,8 @@ def test_extraction_runs_on_a_background_thread_and_results_arrive_in_order(
         handled.append((record["arxiv_id"], record["version"]))
         return real_progress(record, *args)
 
-    monkeypatch.setattr(crawler, "extract_from_path", spy_extract)
-    monkeypatch.setattr(crawler, "_log_progress", spy_progress)
+    patch_attr(monkeypatch, "extract_from_path", spy_extract)
+    patch_attr(monkeypatch, "_log_progress", spy_progress)
     summary, _, _ = run_crawl(tmp_path, extract_workers=2)
     assert len(names) == 4 and all(name.startswith("extract") for name in names)
     assert handled == EXPECTED_VERSIONS
@@ -568,7 +579,7 @@ def test_spooled_source_is_extracted_on_restart_without_downloading_again(tmp_pa
     spool.mkdir()
     src = spool / "2506-00789v1.src"
     src.write_bytes(make_tar_gz({"main.tex": TEX, "fig.png": PNG}))
-    crawler.meta_path(src).write_text(
+    fetch_types.meta_path(src).write_text(
         json.dumps({"url": "https://export.arxiv.org/src/2506.00789v1", "http_status": 200,
                     "content_type": "application/x-eprint-tar", "attempts": 2, "seconds": 9.5}),
         encoding="utf-8",
@@ -630,21 +641,20 @@ def test_fresh_run_ignores_and_clears_the_spool(tmp_path: Path):
 def test_crash_between_download_and_extraction_loses_nothing(tmp_path: Path, monkeypatch):
     """Trích xuất nổ (giả lập bị tắt): gói vẫn nằm trong spool, lần sau làm tiếp không cần mạng."""
     out, spool = tmp_path / "out", tmp_path / "spool"
-    real = crawler.extract_version
-    monkeypatch.setattr(
-        crawler, "extract_version", lambda job: (_ for _ in ()).throw(RuntimeError("tat may"))
+    real = extract_pipeline.extract_version
+    patch_attr(monkeypatch, "extract_version", lambda job: (_ for _ in ()).throw(RuntimeError("tat may"))
     )
     summary, session, _ = run_crawl(out, papers=one_version_row(), spool_dir=spool)
     assert len(session.calls) == 1 and summary["by_status"] == {"error": 1}
-    assert not (out / crawler.LOG_NAME).exists()  # chưa có dòng log nào: version chưa xong
+    assert not (out / crawl_settings.LOG_NAME).exists()  # chưa có dòng log nào: version chưa xong
     assert (spool / "2506-00789v1.src").exists()
-    monkeypatch.setattr(crawler, "extract_version", real)
+    patch_attr(monkeypatch, "extract_version", real)
     summary, session, _ = run_crawl(out, papers=one_version_row(), spool_dir=spool)
     assert session.calls == [] and summary["by_status"] == {"empty": 1}
 
 
-def spooled_job(tmp_path: Path, version: int, size: int) -> crawler.Spooled:
-    return crawler.Spooled(
+def spooled_job(tmp_path: Path, version: int, size: int) -> extract_pipeline.Spooled:
+    return extract_pipeline.Spooled(
         {"arxiv_id": "2506.00788"}, version, tmp_path, tmp_path / "log.jsonl",
         {"size": size}, tmp_path / f"v{version}.src",
     )  # fmt: skip
@@ -658,8 +668,8 @@ def test_download_thread_waits_while_the_spool_is_over_its_limit(tmp_path: Path,
         release.wait(5)
         return {"arxiv_id": "2506.00788", "version": job.version, "status": "ok"}
 
-    monkeypatch.setattr(crawler, "extract_version", slow_extract)
-    pipeline = crawler.ExtractPipeline(
+    patch_attr(monkeypatch, "extract_version", slow_extract)
+    pipeline = extract_pipeline.ExtractPipeline(
         lambda record: handled.append(record["version"]), workers=1, max_spool_bytes=100
     )
     try:
@@ -681,13 +691,11 @@ def test_download_thread_waits_while_the_spool_is_over_its_limit(tmp_path: Path,
 
 def test_pipeline_queue_is_bounded_by_count(tmp_path: Path, monkeypatch):
     release = threading.Event()
-    monkeypatch.setattr(
-        crawler,
-        "extract_version",
+    patch_attr(monkeypatch, "extract_version",
         lambda job: release.wait(5) and {"arxiv_id": "x", "version": job.version, "status": "ok"},
     )
     handled: list[int] = []
-    pipeline = crawler.ExtractPipeline(lambda r: handled.append(r["version"]), workers=1)
+    pipeline = extract_pipeline.ExtractPipeline(lambda r: handled.append(r["version"]), workers=1)
     try:
         for version in (1, 2):
             pipeline.submit(spooled_job(tmp_path, version, 0))
@@ -708,10 +716,10 @@ def test_max_disk_gb_counts_the_spool(tmp_path: Path, monkeypatch):
     out, spool = tmp_path / "out", tmp_path / "spool"
     spool.mkdir()
     (spool / "goi-dang-cho.bin").write_bytes(b"x" * 4096)
-    monkeypatch.setattr(crawler, "DISK_CHECK_EVERY", 1)
+    patch_attr(monkeypatch, "DISK_CHECK_EVERY", 1)
     fetcher, _, _ = make_fetcher(good_script)
-    with pytest.raises(crawler.DiskLimitError):
-        crawler.run(discovery_rows(), out, fetcher, spool_dir=spool, max_disk_gb=3000 / 1024**3)
+    with pytest.raises(crawl_settings.DiskLimitError):
+        crawl_loop.run(discovery_rows(), out, fetcher, spool_dir=spool, max_disk_gb=3000 / 1024**3)
 
 
 def test_stop_event_stops_downloads_but_finishes_queued_extraction(tmp_path: Path):
@@ -723,7 +731,7 @@ def test_stop_event_stops_downloads_but_finishes_queued_extraction(tmp_path: Pat
         return good_script(url, n)
 
     fetcher, session, _ = make_fetcher(script)
-    summary = crawler.run(discovery_rows(), tmp_path, fetcher, stop_event=stop)
+    summary = crawl_loop.run(discovery_rows(), tmp_path, fetcher, stop_event=stop)
     assert len(session.calls) == 2 and summary["stopped"] is True
     assert summary["by_status"] == {"ok": 2} and summary["versions_not_attempted"] == 2
     resumed, session2, _ = run_crawl(tmp_path)
@@ -767,18 +775,18 @@ def test_kaggle_snapshot_is_read_line_by_line_and_filtered_by_range(tmp_path: Pa
         kaggle_line("2508.00001"),
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    one = dict(discovery.iter_kaggle_rows(path, [("2506.00788", "2506.05787")]))
+    one = dict(discovery_ids.iter_kaggle_rows(path, [("2506.00788", "2506.05787")]))
     assert sorted(one) == ["2506.00788", "2506.05787"] and len(one["2506.00788"]) == 2
     two = dict(
-        discovery.iter_kaggle_rows(path, [("2506.00788", "2506.00788"), ("2507.00001", "2507.00009")])
+        discovery_ids.iter_kaggle_rows(path, [("2506.00788", "2506.00788"), ("2507.00001", "2507.00009")])
     )
     assert sorted(two) == ["2506.00788", "2507.00003"]
-    span = dict(discovery.iter_kaggle_rows(path, [("2506.05787", "2508.00001")]))
+    span = dict(discovery_ids.iter_kaggle_rows(path, [("2506.05787", "2508.00001")]))
     assert sorted(span) == ["2506.05787", "2506.05788", "2507.00003", "2508.00001"]
 
 
 def test_month_prefixes_cover_ranges_that_cross_months_and_years():
-    assert discovery.month_prefixes([("2506.00788", "2506.05787")]) == [b"2506."]
-    assert discovery.month_prefixes([("2511.00001", "2602.00005")]) == [
+    assert discovery_ids.month_prefixes([("2506.00788", "2506.05787")]) == [b"2506."]
+    assert discovery_ids.month_prefixes([("2511.00001", "2602.00005")]) == [
         b"2511.", b"2512.", b"2601.", b"2602.",
     ]  # fmt: skip

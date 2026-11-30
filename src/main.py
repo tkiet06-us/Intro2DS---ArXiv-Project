@@ -101,7 +101,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _validate(args: argparse.Namespace) -> str | None:
+def validate_args(args: argparse.Namespace) -> str | None:
     """Trả thông báo lỗi tham số, hoặc None nếu hợp lệ."""
     if args.stage not in STAGES:
         return f"--stage phai la mot trong {', '.join(STAGES)}"
@@ -239,13 +239,14 @@ def _m1_argv(
 def _run_m1(args: argparse.Namespace, name: str, limit: int | None) -> int:
     """Chạy stage M1 qua adapter; trả mã thoát RIÊNG của ``run_m1`` (``--stage m1`` giữ nguyên)."""
     from src.m1_crawling import run_m1
+    from src.m1_crawling.crawl_settings import CONTACT_ENV
 
     skip_discovery = _should_skip_discovery(args, name)
     stage_args = run_m1.build_parser().parse_args(
         _m1_argv(args, name, limit, skip_discovery=skip_discovery)
     )
-    contact = args.contact or os.environ.get(run_m1.crawler.CONTACT_ENV)
-    problem = run_m1._validate(stage_args, contact)
+    contact = args.contact or os.environ.get(CONTACT_ENV)
+    problem = run_m1.validate_args(stage_args, contact)
     if problem:
         logger.error("LOI M1: %s", problem)
         return run_m1.EXIT_BAD_INPUT
@@ -335,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     """Điểm vào runner. Trả mã thoát (xem docstring module)."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = build_parser().parse_args(argv)
-    problem = _validate(args)
+    problem = validate_args(args)
     if problem:
         logger.error("LOI: %s", problem)
         return EXIT_BAD_INPUT
