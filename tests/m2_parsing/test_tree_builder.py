@@ -1,6 +1,6 @@
 """Unit tests cho src/m2_parsing/tree_builder.py."""
 
-from src.m2_parsing.tree_builder import _normalize_display_math, to_nested
+from src.m2_parsing.tree_builder import _normalize_display_math, parse_version_dir, to_nested
 from src.m2_parsing.tree_builder import build_tree as _parse_tree
 from src.schemas import Kind
 
@@ -373,3 +373,109 @@ def test_empty_input_and_empty_section():
     tree = _build(r"\begin{document}\section{Empty}\end{document}")
     assert tree["children"][0]["content"] == "Empty"
     assert tree["children"][0]["children"] == []
+
+
+# --- Cải tiến M2: title, macro tùy biến, sentence cleanup ---
+
+
+def test_title_from_latex_fills_document_root():
+    tex = (
+        r"\documentclass{article}\title{ViTOC: A Captioner}"
+        r"\begin{document}Body text.\end{document}"
+    )
+    assert _build(tex)["content"] == "ViTOC: A Captioner"
+
+
+def test_parse_version_dir_uses_title_hint_for_root_selection(tmp_path):
+    (tmp_path / "draft_a.tex").write_text(
+        "\\documentclass{article}\n\\title{Wrong Paper}\n\\begin{document}\nWRONG_MARKER.\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "document_b.tex").write_text(
+        "\\documentclass{article}\n\\title{The Right Paper}\n\\begin{document}\nRIGHT_MARKER.\n\\end{document}\n",
+        encoding="utf-8",
+    )
+    tree = to_nested(parse_version_dir(tmp_path, 1, title="The Right Paper"))
+    assert tree["content"] == "The Right Paper"
+    assert any("RIGHT_MARKER" in node["content"] for node in _walk(tree))
+
+
+def test_explicit_title_argument_overrides_latex_title():
+    tex = r"\documentclass{article}\title{Old Title}\begin{document}Body.\end{document}"
+    assert to_nested(_parse_tree(tex, 1, title="New Title"))["content"] == "New Title"
+
+
+def test_heading_text_command_keeps_hyphen():
+    tex = r"\begin{document}\section{non-\text{Hermitant} matrices}\end{document}"
+    assert _headings(_build(tex)) == ["non-Hermitant matrices"]
+
+
+def test_safe_custom_macro_heading_and_identity_wrapper():
+    tex = r"""\documentclass{article}
+\newcommand{\RC}[1]{\ifEDITINGFLAG\textcolor{rblue}{#1}\else #1\fi}
+\newcommand{\newparagraph}[1]{\vspace{0.4em}\noindent\textbf{#1}\quad}
+\begin{document}
+\section{\RC{Main results}}
+\newparagraph{BRDF estimation.}
+Text follows.
+\end{document}"""
+    assert _headings(_build(tex)) == ["Main results", "BRDF estimation."]
+
+
+def test_inline_wrapper_macro_not_promoted_to_heading():
+    tex = r"""\documentclass{article}
+\newcommand{\blue}[1]{\textcolor{blue}{#1}}
+\newcommand{\newparagraph}[1]{\vspace{0.4em}\noindent\textbf{#1}\quad}
+\begin{document}
+\section{Results}
+\blue{1.49$\times$} speedup follows.
+\newparagraph{Details.}
+\end{document}"""
+    tree = _build(tex)
+    assert _headings(tree) == ["Results", "Details."]
+    assert any("1.49$\\times$ speedup follows." in s for s in _sentences(tree))
+
+
+def test_empty_heading_command_dropped():
+    tex = r"""\begin{document}
+\section*{}
+\section{Introduction}
+Text follows.
+\end{document}"""
+    tree = _build(tex)
+    assert _headings(tree) == ["Introduction"]
+    assert _sentences(tree) == ["Text follows."]
+
+
+def test_textcolor_heading_unwrapped():
+    tex = r"\begin{document}\section{\textcolor{black}{BiasJailbreak} Approach}\end{document}"
+    assert _headings(_build(tex)) == ["BiasJailbreak Approach"]
+
+
+def test_bold_numbered_paragraph_becomes_heading():
+    tex = (
+        r"\begin{document}\subsection{Results}"
+        "\n\\noindent\\textbf{4.2.1 Comparable Baselines.}\n"
+        "We follow previous works.\n\\end{document}"
+    )
+    assert _headings(_build(tex)) == ["Results", "4.2.1 Comparable Baselines."]
+
+
+def test_revtex_textit_dash_heading_becomes_section():
+    tex = (
+        r"\begin{document}"
+        "\n\\textit{Introduction.---}We study routing."
+        "\n\\textit{2D routing.---}We map atoms."
+        r"\end{document}"
+    )
+    assert _headings(_build(tex)) == ["Introduction", "2D routing"]
+
+
+def test_linebreak_only_sentence_dropped():
+    tex = "\\begin{document}Before. \\\\\nAfter.\\end{document}"
+    assert _sentences(_build(tex)) == ["Before.", "After."]
+
+
+def test_eqn_abbreviation_not_split():
+    tex = r"\begin{document}Based on Eqn. \ref{eq:1}, we continue.\end{document}"
+    assert _sentences(_build(tex)) == [r"Based on Eqn. \ref{eq:1}, we continue."]

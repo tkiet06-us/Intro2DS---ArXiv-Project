@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar, NamedTuple
 
-from src.m2_parsing.latex_parser import resolve_paper, strip_comments
+from src.m2_parsing.latex_parser import extract_title, resolve_paper, strip_comments
 from src.schemas import Element, Hierarchy, Kind, make_element_id
 
 logger = logging.getLogger(__name__)
@@ -108,7 +108,7 @@ _PROTECT = re.compile(
     re.DOTALL,
 )
 _ABBREV = re.compile(
-    r"\b(?:i\.e|e\.g|et al|cf|vs|Figs?|Eqs?|Sec|Secs|Ref|Refs|Thm|Lem|Prop|Def|Cor|Tab|Alg|No|Vol|pp|etc|resp|approx)\."
+    r"\b(?:i\.e|e\.g|et al|cf|vs|Figs?|Eqns?|Eqs?|Sec|Secs|Sect|Refs?|Thms?|Lems?|Props?|Defs?|Cors?|Tab|Tabs|Alg|Nos?|Vols?|pp|Chaps?|etc|resp|approx)\."
 )
 _INITIAL = re.compile(r"(?<![A-Za-z$])[A-Z]\.(?=\s[A-Z])")  # "J. D. Watson"
 _DECIMAL = re.compile(r"(?<=\d)\.(?=\d)|(?<![\w)])\.(?=\d)")  # 3.14, .05
@@ -174,7 +174,7 @@ def _find_env_end(text: str, pos: int, name: str) -> tuple[int, int, bool]:
         (cuối phần nội dung, vị trí tiếp theo, có_thẻ_đóng). Thiếu thẻ đóng thì tự đóng tại
         heading kế tiếp hoặc cuối tài liệu (spec mục 7).
     """
-    pattern = re.compile(r"\\(begin|end)\{" + re.escape(name) + r"\}")
+    pattern = _env_end_pattern(name)
     depth = 1
     for match in pattern.finditer(text, pos):
         depth += 1 if match.group(1) == "begin" else -1
@@ -193,27 +193,188 @@ def _normalize_display_math(inner: str) -> str:
 
 def _remove_command(text: str, command: str) -> str:
     r"""Xóa mọi lệnh ``\command[...]{...}`` cùng đối số (đối số có thể có ngoặc lồng nhau)."""
-    pattern = re.compile(rf"\\{command}(?![A-Za-z])\s*(?:\[[^\]]*\])?\s*\{{")
+    pattern = _remove_command_pattern(command)
     while match := pattern.search(text):
         _, end = _read_braced(text, match.end())
         text = text[: match.start()] + text[end:]
     return text
 
 
+_COMMAND_DEF = re.compile(
+    r"\\(?:new|re)command\s*\{\s*\\(?P<name>[A-Za-z@]+)\s*\}(?:\s*\[(?P<n>\d+)\])?\s*\{"
+)
+_HEADING_WRAPPER = re.compile(
+    r"\\(?:section|subsection|subsubsection|paragraph|subparagraph)(?![A-Za-z])\*?\s*\{\s*#1\s*\}"
+)
+_BOLD_PSEUDO_HEADING = re.compile(
+    r"(?m)^[ \t]*(?:\\noindent[ \t]*)?\\textbf[ \t]*\{[ \t]*(?P<title>[^{}]{3,120}?)[ \t]*\}[ \t]*$"
+)
+_REVTEX_HEADING = re.compile(
+    r"(?m)^[ \t]*\\(?:textit|emph)[ \t]*\{[ \t]*(?P<title>[^{}]{3,120}?\.---)[ \t]*\}"
+)
+
+# Regex được gọi trong hot loop: biên dịch sẵn và dùng `.sub/.search` thay vì `re.sub(...)`.
+# `re` có cache nội bộ nhưng mỗi lần gọi vẫn phải tra cứu + gọi _compile; với ~100k lượt/bài
+# đây là chi phí đo được (~3% CPU).
+_TOKEN_RESTORE = re.compile(r"\x00(\d+)\x00")
+_ROW_BREAK_REMOVE = re.compile(r"\\\\(?:\[[^\]]*\])?")
+_COMMAND_ONLY = re.compile(r"\\[A-Za-z@]+\*?")
+_HAS_TEXT = re.compile(r"[A-Za-z0-9\\$]")
+_LABEL_REMOVE = re.compile(r"\\label\s*\{[^{}]*\}")
+_LAYOUT_WORDS_REMOVE = re.compile(
+    r"\\(?:noindent|medskip|bigskip|smallskip|newpage|clearpage|tableofcontents)(?![A-Za-z])"
+)
+_PARAGRAPH_SPLIT = re.compile(r"\n\s*\n|\\par(?![A-Za-z])")
+_ITEM_LABEL_REMOVE = re.compile(r"^\s*\[[^\]]*\]")
+_IF_FALSE_REMOVE = re.compile(r"\\iffalse.*?\\fi(?![A-Za-z])", re.DOTALL)
+_BEGIN_DOCUMENT_RE = re.compile(r"\\begin\{document\}")
+_END_DOCUMENT_RE = re.compile(r"\\end\{document\}")
+_MAKETITLE_REMOVE = re.compile(r"\\maketitle(?![A-Za-z])")
+_DOT_DASH_END = re.compile(r"\.---$")
+_TEXORPDFSTRING_RE = re.compile(r"\\texorpdfstring\s*\{")
+_TITLE_LINEBREAK_REMOVE = re.compile(r"\\\\|\\newline(?![A-Za-z])")
+_TITLE_TEXTCOLOR_RE = re.compile(r"\\(?:textcolor|color)\s*\{[^{}]*\}\s*\{([^{}]*)\}")
+_TITLE_TEXT_WRAPPER_RE = re.compile(
+    r"\\(?:textbf|textit|emph|textsc|texttt|textrm|textsf|textnormal|textup|textsl|text|underline|mbox)\s*\{([^{}]*)\}"
+)
+_MACRO_TEXTCOLOR_RE = re.compile(r"\\textcolor\s*\{[^{}]*\}\s*\{([^{}]*)\}")
+_MACRO_TEXT_WRAPPER_RE = re.compile(
+    r"\\(?:textbf|textit|emph|textsc|texttt|textrm|textsf|textnormal|textup|textsl|text)\s*\{([^{}]*)\}"
+)
+_MACRO_SPACING_REMOVE = re.compile(r"\\(?:vspace|hspace)\s*\{[^{}]*\}")
+_MACRO_LAYOUT_REMOVE = re.compile(r"\\(?:noindent|quad|qquad|centering)\b")
+_MINIPAGE_TAIL = re.compile(r"\s*(?:\[[^\]]*\])?(?:\s*\{[^{}]*\})?")
+_GENERIC_TAIL = re.compile(r"\s*(?:\[[^\]]*\])?")
+_BIB_TAIL = re.compile(r"\s*\{[^{}]*\}")
+
+_ENV_END_CACHE: dict[str, re.Pattern[str]] = {}
+_REMOVE_CMD_CACHE: dict[str, re.Pattern[str]] = {}
+_MACRO_CALL_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _env_end_pattern(name: str) -> re.Pattern[str]:
+    """Regex ``\\begin{name}``/``\\end{name}`` được cache theo tên môi trường."""
+    pattern = _ENV_END_CACHE.get(name)
+    if pattern is None:
+        pattern = re.compile(r"\\(begin|end)\{" + re.escape(name) + r"\}")
+        _ENV_END_CACHE[name] = pattern
+    return pattern
+
+
+def _remove_command_pattern(command: str) -> re.Pattern[str]:
+    """Regex xóa một lệnh có đối số, cache theo tên lệnh."""
+    pattern = _REMOVE_CMD_CACHE.get(command)
+    if pattern is None:
+        pattern = re.compile(rf"\\{command}(?![A-Za-z])\s*(?:\[[^\]]*\])?\s*\{{")
+        _REMOVE_CMD_CACHE[command] = pattern
+    return pattern
+
+
+def _macro_call_pattern(name: str) -> re.Pattern[str]:
+    """Regex bắt lời gọi macro, cache theo tên macro."""
+    pattern = _MACRO_CALL_CACHE.get(name)
+    if pattern is None:
+        pattern = re.compile(rf"\\{re.escape(name)}(?![A-Za-z@])\s*\{{")
+        _MACRO_CALL_CACHE[name] = pattern
+    return pattern
+
+
+def _safe_macro_defs(text: str) -> tuple[dict[str, str], set[str]]:
+    """Tìm macro một đối số an toàn: wrapper heading và wrapper trong suốt."""
+    headings: dict[str, str] = {}
+    identities: set[str] = set()
+    for match in _COMMAND_DEF.finditer(text):
+        if int(match.group("n") or 0) != 1:
+            continue
+        body, _ = _read_braced(text, match.end())
+        stripped = _MACRO_TEXTCOLOR_RE.sub(r"\1", body)
+        stripped = _MACRO_TEXT_WRAPPER_RE.sub(r"\1", stripped)
+        stripped = _MACRO_SPACING_REMOVE.sub("", stripped)
+        stripped = _MACRO_LAYOUT_REMOVE.sub("", stripped)
+        flat = " ".join(stripped.split())
+        if "#1" not in flat:
+            continue
+        heading = _HEADING_WRAPPER.fullmatch(flat) if flat.count("#1") == 1 else None
+        if heading:
+            headings[match.group("name")] = heading.group(1)
+        elif flat == "#1":
+            # Chỉ macro có tên ngữ nghĩa heading mới tạo heading. Các wrapper inline
+            # (\blue, \RebuttalChange, \Tofill...) phải unwrap thành text thường,
+            # nếu không sẽ biến số liệu trong bảng thành heading.
+            if re.search(r"paragraph|section|heading|subhead", match.group("name"), re.IGNORECASE):
+                headings[match.group("name")] = "paragraph"
+            else:
+                identities.add(match.group("name"))
+        elif re.fullmatch(r"\\if[A-Za-z@]+\s*#1\s*\\else\s*#1\s*\\fi", flat):
+            identities.add(match.group("name"))
+    return headings, identities
+
+
+def _expand_safe_macros(text: str) -> str:
+    """Expand có chừng mực các macro định nghĩa trong preamble trước khi dựng cây."""
+    headings, identities = _safe_macro_defs(text)
+    names = sorted(headings.keys() | identities, key=len, reverse=True)
+    if not names:
+        return text
+    # Một macro có thể gọi macro khác; vài lượt là đủ cho các definition thường gặp.
+    for _ in range(5):
+        current = text
+        changed = False
+        for name in names:
+            pattern = _macro_call_pattern(name)
+            pieces: list[str] = []
+            pos = 0
+            hit = False
+            while match := pattern.search(current, pos):
+                inner, end = _read_braced(current, match.end())
+                pieces.append(current[pos : match.start()])
+                if name in headings:
+                    pieces.append(f"\\{headings[name]}{{{inner}}}")
+                else:
+                    pieces.append(inner)
+                pos = end
+                hit = True
+            if hit:
+                pieces.append(current[pos:])
+                current = "".join(pieces)
+                changed = True
+        if not changed:
+            break
+        text = current
+    return text
+
+
+def _convert_bold_pseudo_headings(text: str) -> str:
+    """Chuyển dòng ``\\noindent\\textbf{1.2 Title.}`` độc lập thành heading."""
+    return _BOLD_PSEUDO_HEADING.sub(lambda m: f"\\subsubsection{{{m.group('title').strip()}}}", text)
+
+
+def _convert_revtex_headings(text: str) -> str:
+    """Chuyển heading kiểu REVTeX ``\\textit{Introduction.---}`` sang ``\\section``."""
+
+    def repl(match: re.Match[str]) -> str:
+        title = _DOT_DASH_END.sub("", match.group("title").strip())
+        if title.casefold().startswith("acknowledg") or title.casefold() in REFERENCE_TITLES:
+            return match.group(0)  # đã có heading Acknowledgments riêng ở cuối bài
+        return f"\\section{{{title}}}"
+
+    return _REVTEX_HEADING.sub(repl, text)
+
+
 def _prepare(latex: str) -> str:
     """Lấy phần thân văn bản: bỏ comment, preamble, phần sau ``\\end{document}``, metadata tác giả."""
     text = strip_comments(latex)
-    text = re.sub(r"\\iffalse.*?\\fi(?![A-Za-z])", " ", text, flags=re.DOTALL)
-    begin = re.search(r"\\begin\{document\}", text)
+    text = _IF_FALSE_REMOVE.sub(" ", text)
+    begin = _BEGIN_DOCUMENT_RE.search(text)
     if begin:
         text = text[begin.end() :]
-    end = re.search(r"\\end\{document\}", text)
+    end = _END_DOCUMENT_RE.search(text)
     if end:
         text = text[: end.start()]
     for command in _METADATA_CMDS:
         text = _remove_command(text, command)
     text = _remove_command(text, "bibliographystyle")
-    return re.sub(r"\\maketitle(?![A-Za-z])", " ", text)
+    return _MAKETITLE_REMOVE.sub(" ", text)
 
 
 def _split_items(inner: str) -> list[str]:
@@ -232,7 +393,7 @@ def _split_items(inner: str) -> list[str]:
         stop = cuts[i + 1].start() if i + 1 < len(cuts) else len(inner)
         body = inner[match.end() : stop]
         # \item[nhãn tùy biến]: nhãn không có cột riêng trong schema nên bỏ.
-        items.append(re.sub(r"^\s*\[[^\]]*\]", "", body))
+        items.append(_ITEM_LABEL_REMOVE.sub("", body))
     return items
 
 
@@ -290,9 +451,8 @@ def _parse_blocks(text: str) -> list[_Block]:
                 start = pos = match.end()
             else:  # theorem, proof, center, minipage...: "trong suốt", chỉ bỏ thẻ và đối số đi kèm
                 take(match.start())
-                tail = re.match(
-                    r"\s*(?:\[[^\]]*\])?(?:\s*\{[^{}]*\})?" if base == "minipage" else r"\s*(?:\[[^\]]*\])?",
-                    text[match.end() :],
+                tail = (_MINIPAGE_TAIL if base == "minipage" else _GENERIC_TAIL).match(
+                    text[match.end() :]
                 )
                 start = pos = match.end() + (tail.end() if tail else 0)
         elif match["end"]:  # \end{...} lạc (env trong suốt hoặc không khớp)
@@ -316,7 +476,7 @@ def _parse_blocks(text: str) -> list[_Block]:
             start = pos = match.end()
         else:  # \bibliography{...} / \printbibliography: chỉ là lệnh, bỏ đi
             take(match.start())
-            tail = re.match(r"\s*\{[^{}]*\}", text[match.end() :])
+            tail = _BIB_TAIL.match(text[match.end() :])
             start = pos = match.end() + (tail.end() if tail else 0)
     take(len(text))
     flush()
@@ -326,19 +486,20 @@ def _parse_blocks(text: str) -> list[_Block]:
 # Làm sạch tiêu đề và tách câu
 def _clean_title(raw: str) -> str:
     """Chuẩn hóa tiêu đề heading (spec mục 4.3), giữ nguyên toán nội dòng."""
-    text = re.sub(r"\\label\s*\{[^{}]*\}", "", raw)
-    while match := re.search(r"\\texorpdfstring\s*\{", text):
+    text = _LABEL_REMOVE.sub("", raw)
+    while match := _TEXORPDFSTRING_RE.search(text):
         _, after_first = _read_braced(text, match.end())
         second_start = text.find("{", after_first)
         if second_start < 0:
             break
         plain, after_second = _read_braced(text, second_start + 1)
         text = text[: match.start()] + plain + text[after_second:]
-    text = re.sub(r"\\\\|\\newline(?![A-Za-z])", " ", text)
+    text = _TITLE_LINEBREAK_REMOVE.sub(" ", text)
     previous = None
     while previous != text:  # bóc lệnh định dạng, có thể lồng nhau
         previous = text
-        text = re.sub(r"\\(?:textbf|textit|emph|textsc|texttt|textrm|textsf|underline|mbox)\s*\{([^{}]*)\}", r"\1", text)
+        text = _TITLE_TEXTCOLOR_RE.sub(r"\1", text)
+        text = _TITLE_TEXT_WRAPPER_RE.sub(r"\1", text)
     return " ".join(text.replace("~", " ").split())
 
 
@@ -363,20 +524,27 @@ def _split_paragraph(paragraph: str) -> list[str]:
 
     sentences = []
     for piece in pieces:
-        piece = re.sub(r"\x00(\d+)\x00", lambda m: tokens[int(m.group(1))], piece.replace(_DOT, "."))
+        piece = _TOKEN_RESTORE.sub(
+            lambda m: tokens[int(m.group(1))], piece.replace(_DOT, ".")
+        )
+        # \\ là lệnh xuống dòng trong tabular/align: không được tạo thành một sentence riêng.
+        piece = _ROW_BREAK_REMOVE.sub(" ", piece)
         piece = piece.strip()
-        if re.search(r"[A-Za-z0-9\\$]", piece):
+        # Lệnh không có nội dung (vd \printccsdesc) không phải một câu.
+        if _COMMAND_ONLY.fullmatch(piece):
+            continue
+        if _HAS_TEXT.search(piece):
             sentences.append(piece)
     return sentences
 
 
 def split_sentences(chunk: str) -> list[str]:
     """Tách một khối văn xuôi thành các câu; ngắt đoạn (dòng trống, ``\\par``) luôn ngắt câu."""
-    chunk = re.sub(r"\\label\s*\{[^{}]*\}", "", chunk)
-    chunk = re.sub(r"\\(?:noindent|medskip|bigskip|smallskip|newpage|clearpage|tableofcontents)(?![A-Za-z])", " ", chunk)
+    chunk = _LABEL_REMOVE.sub("", chunk)
+    chunk = _LAYOUT_WORDS_REMOVE.sub(" ", chunk)
     chunk = chunk.replace("~", " ")
     sentences: list[str] = []
-    for paragraph in re.split(r"\n\s*\n|\\par(?![A-Za-z])", chunk):
+    for paragraph in _PARAGRAPH_SPLIT.split(chunk):
         paragraph = " ".join(paragraph.split())
         if paragraph:
             sentences.extend(_split_paragraph(paragraph))
@@ -410,14 +578,15 @@ class _Builder:
         Kind.ITEM: "it",
     }
 
-    def __init__(self, version: int, levels: dict[int, int]):
+    def __init__(self, version: int, levels: dict[int, int], title: str | None = None):
         self.version = version
         self.levels = levels
         self.counts: dict[Kind, int] = defaultdict(int)
         self.skipping = False  # đang ở trong phần References
         self.skip_level = 0
         self.root = f"root{version}"
-        self.nodes = [ParsedNode(self.root, Kind.DOCUMENT, f"Version {version} root", None)]
+        root_content = title or f"Version {version} root"
+        self.nodes = [ParsedNode(self.root, Kind.DOCUMENT, root_content, None)]
 
     def add(self, kind: Kind, content: str, parent: str) -> str:
         """Thêm nút mới. Id có tiền tố version để không đụng id của version khác trước khi dedup."""
@@ -452,11 +621,13 @@ class _Builder:
                     self.emit(item_blocks, [(0, item_id)])
 
     def _heading(self, block: _Block, stack: list[tuple[int, str]]) -> None:
+        title = _clean_title(block.text)
+        if not title:
+            return  # \section*{} / \subsection{} rỗng: bỏ qua, không tạo heading giả
         level = self.levels[block.rank]
         if self.skipping and level > self.skip_level:
             return  # heading con nằm trong phạm vi References
         self.skipping = False
-        title = _clean_title(block.text)
         if title.lower().strip(" .:") in REFERENCE_TITLES:
             self.skipping, self.skip_level = True, level
             return
@@ -465,22 +636,29 @@ class _Builder:
         stack.append((level, self.add(Kind.HEADING, title, stack[-1][1])))
 
 
-def build_tree(latex: str, version: int = 1) -> list[ParsedNode]:
+def build_tree(latex: str, version: int = 1, title: str | None = None) -> list[ParsedNode]:
     """Dựng cây phân cấp của một version.
 
     Args:
         latex: Chuỗi LaTeX đã gộp (đầu ra của ``latex_parser.resolve_paper``). Chuỗi rỗng
             nghĩa là version không có TeX: trả về cây chỉ có nút gốc ("record rỗng").
         version: Số thứ tự version (>= 1), dùng đặt id gốc ``root{version}``.
+        title: Title từ metadata (nếu có); ưu tiên hơn ``\\title{}`` trong LaTeX.
 
     Returns:
         Danh sách ParsedNode theo thứ tự duyệt tiền thứ tự; phần tử đầu là nút DOCUMENT.
         Id cục bộ có dạng ``v{version}-{kind}{i}``; bước dedup (P2-04) sẽ đổi sang id dùng
         chung cho nội dung trùng giữa các version.
     """
-    blocks = _parse_blocks(_prepare(latex)) if latex.strip() else []
+    if latex.strip():
+        expanded = _expand_safe_macros(strip_comments(latex))
+        prepared = _convert_revtex_headings(_convert_bold_pseudo_headings(_prepare(expanded)))
+        blocks = _parse_blocks(prepared)
+    else:
+        blocks = []
     levels = {rank: i + 1 for i, rank in enumerate(sorted(_collect_ranks(blocks)))}
-    builder = _Builder(version, levels)
+    document_title = _clean_title(title or extract_title(latex) or "") or None
+    builder = _Builder(version, levels, document_title)
     builder.emit(blocks, [(0, builder.root)])
     return builder.nodes
 
@@ -523,9 +701,10 @@ def to_nested(nodes: list[ParsedNode]) -> dict:
     return by_id[nodes[0].local_id]
 
 
-def parse_version_dir(version_dir: Path, version: int) -> list[ParsedNode]:
+def parse_version_dir(version_dir: Path, version: int, title: str | None = None) -> list[ParsedNode]:
     """Tiện ích đầu-cuối: thư mục nguồn của một version -> cây (resolve rồi build)."""
-    return build_tree(resolve_paper(version_dir), version)
+    latex = resolve_paper(version_dir, title_hint=title)
+    return build_tree(latex, version, title=title)
 
 
 __all__ = [
