@@ -830,12 +830,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--no-ranges", action="store_true",
                     help="bỏ qua dải ID, chọn từ toàn bộ kho (khi đó phải có --members)")
     sp.add_argument("--per-member", type=int, default=5)
-    sp.add_argument("--spare", type=int, default=1, help="số bài dự phòng mỗi người")
+    sp.add_argument("--spare", type=int, default=2, help="số bài dự phòng mỗi người")
     sp.add_argument("--cross", action="store_true",
                     help="(tùy chọn) thêm 1 bài chéo/người để đo đồng thuận bằng lệnh agree")
     sp.add_argument("--min-entries", type=int, default=25)
     sp.add_argument("--max-entries", type=int, default=40)
-    sp.add_argument("--min-candidates", type=int, default=21,
+    sp.add_argument("--min-candidates", type=int, default=25,
                     help="ít nhất N ứng viên (mặc định: hơn 20 reference, vì mỗi bài cần >= 20 cặp khớp)")
     sp.add_argument("--scan", type=int, default=None, help="chỉ xét N bài ngẫu nhiên đầu (cho nhanh)")
     sp.add_argument("--seed", type=int, default=42)
