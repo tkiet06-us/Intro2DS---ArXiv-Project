@@ -21,8 +21,8 @@ import requests
 
 from src.common.ids import to_folder_name
 from src.common.utils_io import read_json, write_json
-from src.m1_crawling.s2_client import S2Client
-from src.m1_crawling.s2_fetch import (
+from src.m1_crawling.s2.client import S2Client
+from src.m1_crawling.s2.fetch import (
     fetch_references,
     fetch_references_batch,
     is_done,
@@ -30,7 +30,7 @@ from src.m1_crawling.s2_fetch import (
     mark_not_found,
     to_references_json,
 )
-from src.m1_crawling.s2_models import BATCH_SIZE, CrawlResult, S2Error, S2Reference
+from src.m1_crawling.s2.models import BATCH_SIZE, CrawlResult, S2Error, S2Reference
 
 logger = logging.getLogger(__name__)
 

@@ -9,10 +9,10 @@ from pathlib import Path
 
 from src.common.ids import to_folder_name
 from src.common.utils_io import append_jsonl, iter_jsonl
-from src.m1_crawling.extractor import (
+from src.m1_crawling.crawl.metadata import row_n_versions
+from src.m1_crawling.extract.extractor import (
     STATUS_EMPTY,
 )
-from src.m1_crawling.metadata import row_n_versions
 
 
 def load_log_state(log_path: Path) -> dict[tuple[str, int], dict]:

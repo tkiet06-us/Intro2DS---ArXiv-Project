@@ -5,7 +5,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from src.m1_crawling.fetch_types import MAX_ATTEMPT_LOG, FetchError, FetchResult, TooLargeError
+from src.m1_crawling.fetch.models import (
+    MAX_ATTEMPT_LOG,
+    FetchError,
+    FetchResult,
+    TooLargeError,
+)
 
 
 @dataclass

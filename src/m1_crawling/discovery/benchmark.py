@@ -10,9 +10,9 @@ import subprocess
 import sys
 import time
 
-from src.m1_crawling.discovery_ids import range_size
-from src.m1_crawling.discovery_stats import env_info, est_block, fmt, sha256_file, stats
-from src.m1_crawling.discovery_workers import DELAY
+from src.m1_crawling.discovery.ids import range_size
+from src.m1_crawling.discovery.stats import env_info, est_block, fmt, sha256_file, stats
+from src.m1_crawling.discovery.workers import DELAY
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +63,7 @@ def orchestrate(a: argparse.Namespace) -> None:
         for m in methods:
             logger.info("[lan %s/%s] %s ...", r + 1, a.repeats, m)
             p = subprocess.run(
-                [sys.executable, "-m", "src.m1_crawling.discovery", "--worker", m] + passthrough,
+                [sys.executable, "-m", "src.m1_crawling.discovery.cli", "--worker", m] + passthrough,
                 capture_output=True,
                 text=True,
             )
@@ -255,7 +255,7 @@ def orchestrate(a: argparse.Namespace) -> None:
         f"- Chay luc (UTC): {env['run_utc']}; Python {env['python']}; {env['platform']}; git: {env['git_commit'] or 'n/a'}"
     )
     L.append("- Thu vien: " + ", ".join(f"{k} {v or 'chua cai'}" for k, v in env["libs"].items()))
-    L.append(f"- Lenh: python -m src.m1_crawling.discovery {' '.join(shlex.quote(x) for x in env['argv'])}")
+    L.append(f"- Lenh: python -m src.m1_crawling.discovery.cli {' '.join(shlex.quote(x) for x in env['argv'])}")
     kf = env.get("kaggle_file")
     if kf:
         L.append(

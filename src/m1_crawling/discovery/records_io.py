@@ -13,7 +13,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
-from src.m1_crawling.discovery_workers import API_URL, DELAY
+from src.m1_crawling.discovery.workers import API_URL, DELAY
 
 logger = logging.getLogger(__name__)
 

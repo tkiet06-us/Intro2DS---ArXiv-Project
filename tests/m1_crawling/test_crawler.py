@@ -21,23 +21,21 @@ from pathlib import Path
 import pytest
 import requests
 
-from src.m1_crawling import (
-    crawl_cli,
-    crawl_log,
-    crawl_loop,
-    crawl_settings,
-    crawl_version,
-    crawler,
-    extract_stream,
-    fetch_types,
-    metadata,
-    version_writer,
-    versions,
-)
-from src.m1_crawling.crawl_settings import CrawlAbortedError
-from src.m1_crawling.downloader import PoliteFetcher
-from src.m1_crawling.extractor import extract_tex_sources
-from src.m1_crawling.fetch_types import CrawlBlockedError, FetchError
+from src.m1_crawling.crawl import cli as crawl_cli
+from src.m1_crawling.crawl import crawler as crawler
+from src.m1_crawling.crawl import log as crawl_log
+from src.m1_crawling.crawl import loop as crawl_loop
+from src.m1_crawling.crawl import metadata as metadata
+from src.m1_crawling.crawl import settings as crawl_settings
+from src.m1_crawling.crawl import version as crawl_version
+from src.m1_crawling.crawl import versions as versions
+from src.m1_crawling.crawl.settings import CrawlAbortedError
+from src.m1_crawling.extract import stream as extract_stream
+from src.m1_crawling.extract import writer as version_writer
+from src.m1_crawling.extract.extractor import extract_tex_sources
+from src.m1_crawling.fetch import models as fetch_types
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import CrawlBlockedError, FetchError
 from tests.m1_crawling.helpers import patch_attr
 
 TEX = (

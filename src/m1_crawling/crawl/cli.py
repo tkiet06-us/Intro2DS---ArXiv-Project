@@ -1,4 +1,4 @@
-"""CLI của bước crawl M1: ``python -m src.m1_crawling.crawl_cli --id_start ... --id_end ... --contact EMAIL``.
+"""CLI của bước crawl M1: ``python -m src.m1_crawling.crawl.cli --id_start ... --id_end ... --contact EMAIL``.
 """
 
 import argparse
@@ -10,8 +10,9 @@ import time
 from pathlib import Path
 
 from src.common.utils_io import write_json
-from src.m1_crawling.crawl_loop import run
-from src.m1_crawling.crawl_settings import (
+from src.m1_crawling.crawl.loop import run
+from src.m1_crawling.crawl.metadata import add_coverage, select_papers
+from src.m1_crawling.crawl.settings import (
     CONTACT_ENV,
     DEFAULT_DISCOVERY,
     DEFAULT_OUT,
@@ -20,8 +21,7 @@ from src.m1_crawling.crawl_settings import (
     CrawlerSettings,
     DiskLimitError,
 )
-from src.m1_crawling.fetch_types import MIN_DELAY_S, CrawlBlockedError
-from src.m1_crawling.metadata import add_coverage, select_papers
+from src.m1_crawling.fetch.models import MIN_DELAY_S, CrawlBlockedError
 
 logger = logging.getLogger(__name__)
 

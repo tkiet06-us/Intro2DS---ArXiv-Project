@@ -11,7 +11,12 @@ from typing import Any
 
 import requests
 
-from src.m1_crawling.s2_models import MAX_BACKOFF_SECONDS, RETRY_STATUS, S2Error, S2Settings
+from src.m1_crawling.s2.models import (
+    MAX_BACKOFF_SECONDS,
+    RETRY_STATUS,
+    S2Error,
+    S2Settings,
+)
 
 logger = logging.getLogger(__name__)
 

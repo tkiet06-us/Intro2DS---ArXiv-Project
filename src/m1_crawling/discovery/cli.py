@@ -8,14 +8,14 @@ Thiet ke:
   * Che do "full": quet Kaggle lay ngay version -> goi API lay so version chuan -> ghi data/raw/discovery_25k.jsonl
 
 Cai dat:  pip install requests feedparser sickle pandas psutil
-Chay benchmark: python -m src.m1_crawling.discovery --mode benchmark --contact "email@example.com" ...
-Chay that:      python -m src.m1_crawling.discovery --mode full --ranges ranges.txt --total-ids 25000 --contact "email" --kaggle_json ...
+Chay benchmark: python -m src.m1_crawling.discovery.cli --mode benchmark --contact "email@example.com" ...
+Chay that:      python -m src.m1_crawling.discovery.cli --mode full --ranges ranges.txt --total-ids 25000 --contact "email" --kaggle_json ...
   (hoac 1 dai: --id_start 2506.00788 --id_end 2506.05787)
 ranges.txt: moi dong 1 dai "ID_dau ID_cuoi" (dong trong hoac sau dau # bi bo qua). Cac dai khong duoc chong len nhau.
 Che do full co CHECKPOINT/RESUME: sau moi batch API ghi noi tiep vao --out; chay lai CUNG LENH se bo qua ID da co.
   Muon chay lai tu dau: them --fresh (hoac doi --out).
 Va ngay version (SAU khi chay full, khong can Kaggle/API):
-  python -m src.m1_crawling.discovery --mode patch --out data/raw/discovery_25k.jsonl --contact "email"
+  python -m src.m1_crawling.discovery.cli --mode patch --out data/raw/discovery_25k.jsonl --contact "email"
   Bai thieu dung 1 version cuoi -> dien tu latest_version_date (0 request); bai thieu >= 2 version -> OAI GetRecord.
   Chay lai nhieu lan duoc (da va thi bo qua). Ket qua ghi vao --patch-report (mac dinh discovery_patch_result.json).
 (moi co --xxx-yyy deu nhan them dang --xxx_yyy; ID la ID day du YYMM.NNNNN, dai co the di qua nhieu thang)
@@ -27,11 +27,11 @@ import os
 import sys
 from typing import Any
 
-from src.m1_crawling.discovery_benchmark import orchestrate
-from src.m1_crawling.discovery_full import run_full
-from src.m1_crawling.discovery_ids import load_ranges
-from src.m1_crawling.discovery_patch import run_patch
-from src.m1_crawling.discovery_workers import load_psutil, run_worker
+from src.m1_crawling.discovery.benchmark import orchestrate
+from src.m1_crawling.discovery.full import run_full
+from src.m1_crawling.discovery.ids import load_ranges
+from src.m1_crawling.discovery.patch import run_patch
+from src.m1_crawling.discovery.workers import load_psutil, run_worker
 
 
 def main() -> None:

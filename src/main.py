@@ -239,7 +239,7 @@ def _m1_argv(
 def _run_m1(args: argparse.Namespace, name: str, limit: int | None) -> int:
     """Chạy stage M1 qua adapter; trả mã thoát RIÊNG của ``run_m1`` (``--stage m1`` giữ nguyên)."""
     from src.m1_crawling import run_m1
-    from src.m1_crawling.crawl_settings import CONTACT_ENV
+    from src.m1_crawling.crawl.settings import CONTACT_ENV
 
     skip_discovery = _should_skip_discovery(args, name)
     stage_args = run_m1.build_parser().parse_args(

@@ -8,17 +8,32 @@ from pathlib import Path
 
 from src.common.ids import to_folder_name
 from src.common.utils_io import write_json
-from src.m1_crawling.crawl_log import SPOOL_SUFFIXES, current_rss_mb, spool_stem
-from src.m1_crawling.crawl_settings import SPOOL_DIRNAME, SRC_URL, STATUS_BLOCKED, TERMINAL_STATUSES
-from src.m1_crawling.downloader import PoliteFetcher
-from src.m1_crawling.extract_pipeline import ExtractPipeline, Spooled, extract_version, log_direct
-from src.m1_crawling.extractor import (
+from src.m1_crawling.crawl.log import SPOOL_SUFFIXES, current_rss_mb, spool_stem
+from src.m1_crawling.crawl.metadata import build_metadata, revised_dates, row_n_versions
+from src.m1_crawling.crawl.settings import (
+    SPOOL_DIRNAME,
+    SRC_URL,
+    STATUS_BLOCKED,
+    TERMINAL_STATUSES,
+)
+from src.m1_crawling.extract.extractor import (
     STATUS_EMPTY,
     STATUS_ERROR,
     Extracted,
 )
-from src.m1_crawling.fetch_types import CrawlBlockedError, FetchError, TooLargeError, meta_path
-from src.m1_crawling.metadata import build_metadata, revised_dates, row_n_versions
+from src.m1_crawling.extract.pipeline import (
+    ExtractPipeline,
+    Spooled,
+    extract_version,
+    log_direct,
+)
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import (
+    CrawlBlockedError,
+    FetchError,
+    TooLargeError,
+    meta_path,
+)
 
 logger = logging.getLogger(__name__)
 

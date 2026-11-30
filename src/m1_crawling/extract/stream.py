@@ -9,7 +9,7 @@ import zlib
 from pathlib import Path
 from typing import BinaryIO
 
-from src.m1_crawling.extractor import (
+from src.m1_crawling.extract.extractor import (
     COPY_BYTES,
     MARKER_SCAN_BYTES,
     READ_ERRORS,
@@ -22,7 +22,7 @@ from src.m1_crawling.extractor import (
     member_decision,
     single_file_reason,
 )
-from src.m1_crawling.limits import MAX_UNCOMPRESSED_BYTES
+from src.m1_crawling.fetch.limits import MAX_UNCOMPRESSED_BYTES
 
 logger = logging.getLogger(__name__)
 

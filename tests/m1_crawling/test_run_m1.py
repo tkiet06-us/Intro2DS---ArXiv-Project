@@ -1,8 +1,15 @@
-import io, json, tarfile, threading, time
+import io
+import json
+import tarfile
+import threading
+import time
 from types import SimpleNamespace
-import pytest
+
 from src.common.utils_io import read_json, write_json
-from src.m1_crawling import crawler, run_m1, s2_api, s2_models
+from src.m1_crawling import run_m1
+from src.m1_crawling.crawl import crawler as crawler
+from src.m1_crawling.s2 import api as s2_api
+from src.m1_crawling.s2 import models as s2_models
 
 TEX = b"\\documentclass{article}\n\\begin{document}\nHi.\n\\end{document}\n"
 

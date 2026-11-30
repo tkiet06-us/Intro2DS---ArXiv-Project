@@ -47,7 +47,7 @@ Dùng từ code khác (Runner ``main.py``): ``crawl_range(id_start, id_end, out_
 
 Cách chạy (từ thư mục gốc repo)::
 
-    python -m src.m1_crawling.crawl_cli --id_start 2506.00788 --id_end 2506.05787 --contact "email"
+    python -m src.m1_crawling.crawl.cli --id_start 2506.00788 --id_end 2506.05787 --contact "email"
 
 Thông điệp in ra màn hình cố ý viết KHÔNG DẤU để console Windows (cp1252) không lỗi mã hóa.
 """
@@ -57,18 +57,18 @@ from pathlib import Path
 
 from src.common.ids import to_folder_name
 from src.common.utils_io import iter_jsonl, write_json
-from src.m1_crawling.crawl_log import load_log_state
-from src.m1_crawling.crawl_loop import run
-from src.m1_crawling.crawl_settings import (
+from src.m1_crawling.crawl.log import load_log_state
+from src.m1_crawling.crawl.loop import run
+from src.m1_crawling.crawl.metadata import add_coverage, row_n_versions, select_papers
+from src.m1_crawling.crawl.settings import (
     CONTACT_ENV,
     DEFAULT_DISCOVERY,
     LOG_NAME,
     SUMMARY_NAME,
     USER_AGENT,
 )
-from src.m1_crawling.downloader import PoliteFetcher
-from src.m1_crawling.fetch_types import MIN_DELAY_S
-from src.m1_crawling.metadata import add_coverage, row_n_versions, select_papers
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import MIN_DELAY_S
 
 
 def _require_contact(contact: str | None) -> str:

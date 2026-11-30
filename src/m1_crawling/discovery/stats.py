@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from src.m1_crawling.discovery_workers import DELAY
+from src.m1_crawling.discovery.workers import DELAY
 
 LIBS = ["pandas", "sickle", "psutil", "requests", "feedparser", "kaggle"]
 

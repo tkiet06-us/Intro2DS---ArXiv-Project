@@ -9,17 +9,17 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.m1_crawling.crawl_log import append_log, current_rss_mb
-from src.m1_crawling.crawl_settings import (
+from src.m1_crawling.crawl.log import append_log, current_rss_mb
+from src.m1_crawling.crawl.settings import (
     DEFAULT_EXTRACT_WORKERS,
     DEFAULT_MAX_SPOOL_GB,
     MAX_SOFT_RETRIES,
     RETRYABLE_REASONS,
 )
-from src.m1_crawling.extract_stream import extract_from_path
-from src.m1_crawling.extractor import STATUS_ERROR, Extracted
-from src.m1_crawling.fetch_types import meta_path
-from src.m1_crawling.version_writer import rmtree_with_retry, staging_dir, write_version
+from src.m1_crawling.extract.extractor import STATUS_ERROR, Extracted
+from src.m1_crawling.extract.stream import extract_from_path
+from src.m1_crawling.extract.writer import rmtree_with_retry, staging_dir, write_version
+from src.m1_crawling.fetch.models import meta_path
 
 logger = logging.getLogger(__name__)
 

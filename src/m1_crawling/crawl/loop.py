@@ -10,8 +10,14 @@ from pathlib import Path
 
 from src.common.ids import to_folder_name
 from src.common.utils_io import write_json
-from src.m1_crawling.crawl_log import SPOOL_SUFFIXES, dir_bytes, load_log_state, summarize
-from src.m1_crawling.crawl_settings import (
+from src.m1_crawling.crawl.log import (
+    SPOOL_SUFFIXES,
+    dir_bytes,
+    load_log_state,
+    summarize,
+)
+from src.m1_crawling.crawl.metadata import row_n_versions
+from src.m1_crawling.crawl.settings import (
     DEFAULT_EXTRACT_WORKERS,
     DEFAULT_MAX_SPOOL_GB,
     DISK_CHECK_EVERY,
@@ -22,15 +28,18 @@ from src.m1_crawling.crawl_settings import (
     CrawlAbortedError,
     DiskLimitError,
 )
-from src.m1_crawling.crawl_version import crawl_version, recover_spool, write_metadata_once
-from src.m1_crawling.downloader import PoliteFetcher
-from src.m1_crawling.extract_pipeline import ExtractPipeline, log_direct
-from src.m1_crawling.extractor import (
+from src.m1_crawling.crawl.version import (
+    crawl_version,
+    recover_spool,
+    write_metadata_once,
+)
+from src.m1_crawling.crawl.versions import resolve_n_versions
+from src.m1_crawling.extract.extractor import (
     STATUS_ERROR,
 )
-from src.m1_crawling.fetch_types import CrawlBlockedError
-from src.m1_crawling.metadata import row_n_versions
-from src.m1_crawling.versions import resolve_n_versions
+from src.m1_crawling.extract.pipeline import ExtractPipeline, log_direct
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import CrawlBlockedError
 
 logger = logging.getLogger(__name__)
 

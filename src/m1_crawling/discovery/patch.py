@@ -8,9 +8,13 @@ import os
 import sys
 import time
 
-from src.m1_crawling.discovery_io import load_jsonl, oai_version_dates, write_jsonl
-from src.m1_crawling.discovery_stats import env_info, sha256_file, stats
-from src.m1_crawling.discovery_workers import DELAY, OAI_URL
+from src.m1_crawling.discovery.records_io import (
+    load_jsonl,
+    oai_version_dates,
+    write_jsonl,
+)
+from src.m1_crawling.discovery.stats import env_info, sha256_file, stats
+from src.m1_crawling.discovery.workers import DELAY, OAI_URL
 
 logger = logging.getLogger(__name__)
 

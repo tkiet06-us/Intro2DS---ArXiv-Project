@@ -14,7 +14,9 @@ import pytest
 import yaml
 
 from src import main as runner
-from src.m1_crawling import crawl_settings, m1_common, run_m1
+from src.m1_crawling import run_m1
+from src.m1_crawling.crawl import settings as crawl_settings
+from src.m1_crawling.pipeline import common as m1_common
 from src.m2_parsing import run_m2
 
 REPO_ROOT = Path(__file__).resolve().parents[1]

@@ -17,17 +17,15 @@ from pathlib import Path
 import pytest
 import requests
 
-from src.m1_crawling import (
-    crawl_loop,
-    crawl_settings,
-    discovery_ids,
-    downloader,
-    extract_pipeline,
-    extract_stream,
-    extractor,
-    fetch_types,
-    version_writer,
-)
+from src.m1_crawling.crawl import loop as crawl_loop
+from src.m1_crawling.crawl import settings as crawl_settings
+from src.m1_crawling.discovery import ids as discovery_ids
+from src.m1_crawling.extract import extractor as extractor
+from src.m1_crawling.extract import pipeline as extract_pipeline
+from src.m1_crawling.extract import stream as extract_stream
+from src.m1_crawling.extract import writer as version_writer
+from src.m1_crawling.fetch import downloader as downloader
+from src.m1_crawling.fetch import models as fetch_types
 from src.m1_crawling.profiler import MB, Profiler
 from tests.m1_crawling.helpers import patch_attr
 from tests.m1_crawling.test_crawler import (

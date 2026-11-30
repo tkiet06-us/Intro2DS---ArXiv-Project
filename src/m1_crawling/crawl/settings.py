@@ -5,12 +5,12 @@ import logging
 from dataclasses import dataclass
 from pathlib import Path
 
-from src.m1_crawling.downloader import PoliteFetcher
-from src.m1_crawling.extractor import (
+from src.m1_crawling.extract.extractor import (
     STATUS_EMPTY,
     STATUS_OK,
 )
-from src.m1_crawling.fetch_types import DEFAULT_TIMEOUT, MIN_DELAY_S
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import DEFAULT_TIMEOUT, MIN_DELAY_S
 
 logger = logging.getLogger(__name__)
 

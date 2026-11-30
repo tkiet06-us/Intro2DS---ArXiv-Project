@@ -5,9 +5,9 @@ import logging
 import re
 import xml.etree.ElementTree as ET
 
-from src.m1_crawling.downloader import PoliteFetcher
-from src.m1_crawling.fetch_types import FetchError
-from src.m1_crawling.metadata import has_n_versions
+from src.m1_crawling.crawl.metadata import has_n_versions
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import FetchError
 
 logger = logging.getLogger(__name__)
 

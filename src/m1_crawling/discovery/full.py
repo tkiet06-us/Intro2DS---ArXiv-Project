@@ -10,10 +10,15 @@ import sys
 import time
 from typing import Any
 
-from src.m1_crawling.discovery_ids import build_ids, iter_kaggle_rows
-from src.m1_crawling.discovery_io import api_fetch, iso_utc, load_jsonl, write_jsonl
-from src.m1_crawling.discovery_stats import env_info, sha256_file, stats
-from src.m1_crawling.discovery_workers import DELAY, load_psutil, peak_ram_mb, rss_mb
+from src.m1_crawling.discovery.ids import build_ids, iter_kaggle_rows
+from src.m1_crawling.discovery.records_io import (
+    api_fetch,
+    iso_utc,
+    load_jsonl,
+    write_jsonl,
+)
+from src.m1_crawling.discovery.stats import env_info, sha256_file, stats
+from src.m1_crawling.discovery.workers import DELAY, load_psutil, peak_ram_mb, rss_mb
 
 logger = logging.getLogger(__name__)
 

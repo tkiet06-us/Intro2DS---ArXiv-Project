@@ -8,20 +8,20 @@ import pytest
 import requests
 
 from src.common.utils_io import read_json, write_json
-from src.m1_crawling.s2_api import (
+from src.m1_crawling.s2.api import (
     count_saved_references,
     crawl_references_batch,
     run_s2_stage,
 )
-from src.m1_crawling.s2_client import S2Client
-from src.m1_crawling.s2_fetch import (
+from src.m1_crawling.s2.client import S2Client
+from src.m1_crawling.s2.fetch import (
     crawl_references,
     fetch_references,
     fetch_references_batch,
     parse_reference,
     to_references_json,
 )
-from src.m1_crawling.s2_models import BATCH_SIZE, S2Error, S2Reference, S2Settings
+from src.m1_crawling.s2.models import BATCH_SIZE, S2Error, S2Reference, S2Settings
 from tests.m1_crawling.helpers import patch_attr
 
 MOCK_DIR = Path(__file__).resolve().parents[1] / "mock_data"
@@ -720,7 +720,7 @@ def test_fetch_references_batch_splits_into_chunks():
 
 def test_fetch_references_batch_fallbacks_on_full_page():
     # Bài có đúng S2_PAGE_SIZE refs trong batch → fallback sang GET /references.
-    from src.m1_crawling.s2_models import S2_PAGE_SIZE
+    from src.m1_crawling.s2.models import S2_PAGE_SIZE
 
     big_refs = [batch_ref(f"p{i}") for i in range(S2_PAGE_SIZE)]
     batch = [batch_paper("2310.12345", big_refs)]
@@ -814,7 +814,7 @@ def test_crawl_references_batch_all_skipped_makes_no_request(tmp_path):
 
 def test_fetch_references_batch_fallback_failure_skips_only_that_paper(monkeypatch):
     """Fallback GET lỗi → chỉ paper đó bị bỏ qua, không kill cả batch."""
-    from src.m1_crawling import s2_models
+    from src.m1_crawling.s2 import models as s2_models
 
     big_refs = [batch_ref(f"p{i}") for i in range(s2_models.S2_PAGE_SIZE)]
     batch = [
@@ -840,7 +840,7 @@ def test_fetch_references_batch_fallback_failure_skips_only_that_paper(monkeypat
 
 def test_fetch_references_batch_fallback_none_keeps_batch_refs(monkeypatch):
     """Fallback GET trả None → giữ refs từ batch, không bị overwrite thành []."""
-    from src.m1_crawling import s2_models
+    from src.m1_crawling.s2 import models as s2_models
 
     big_refs = [batch_ref(f"p{i}", arxiv="1706.03762") for i in range(s2_models.S2_PAGE_SIZE)]
     batch = [batch_paper("2310.12345", big_refs)]
@@ -860,7 +860,7 @@ def test_fetch_references_batch_fallback_none_keeps_batch_refs(monkeypatch):
 
 def test_crawl_references_batch_marks_paper_failed_when_fallback_fails(tmp_path, monkeypatch):
     """End-to-end: fallback fail → chỉ paper đó failed, paper khác vẫn done."""
-    from src.m1_crawling import s2_models
+    from src.m1_crawling.s2 import models as s2_models
 
     big_refs = [batch_ref(f"p{i}") for i in range(s2_models.S2_PAGE_SIZE)]
     batch = [

@@ -8,9 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from src.m1_crawling.crawl_settings import CrawlAbortedError, DiskLimitError
-from src.m1_crawling.fetch_types import CrawlBlockedError
-from src.m1_crawling.metadata import row_n_versions
+from src.m1_crawling.crawl.metadata import row_n_versions
+from src.m1_crawling.crawl.settings import CrawlAbortedError, DiskLimitError
+from src.m1_crawling.fetch.models import CrawlBlockedError
 
 logger = logging.getLogger(__name__)
 

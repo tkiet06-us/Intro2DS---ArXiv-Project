@@ -8,13 +8,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 from src.common.utils_io import write_json
-from src.m1_crawling.crawl_log import load_log_state
-from src.m1_crawling.crawl_settings import LOG_NAME, METADATA_ERRORS_NAME, STATUS_BLOCKED
-from src.m1_crawling.extractor import STATUS_ERROR, STATUS_OK
-from src.m1_crawling.m1_common import Paths, Stage
-from src.m1_crawling.s2_api import count_saved_references
-from src.m1_crawling.s2_fetch import load_not_found
-from src.m1_crawling.s2_models import CrawlResult
+from src.m1_crawling.crawl.log import load_log_state
+from src.m1_crawling.crawl.settings import (
+    LOG_NAME,
+    METADATA_ERRORS_NAME,
+    STATUS_BLOCKED,
+)
+from src.m1_crawling.extract.extractor import STATUS_ERROR, STATUS_OK
+from src.m1_crawling.pipeline.common import Paths, Stage
+from src.m1_crawling.s2.api import count_saved_references
+from src.m1_crawling.s2.fetch import load_not_found
+from src.m1_crawling.s2.models import CrawlResult
 
 logger = logging.getLogger(__name__)
 

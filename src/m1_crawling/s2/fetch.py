@@ -10,8 +10,8 @@ import requests
 
 from src.common.ids import to_folder_name, validate_arxiv_id
 from src.common.utils_io import append_jsonl, iter_jsonl, write_json
-from src.m1_crawling.s2_client import S2Client
-from src.m1_crawling.s2_models import (
+from src.m1_crawling.s2.client import S2Client
+from src.m1_crawling.s2.models import (
     BATCH_SIZE,
     NOT_FOUND_LOG,
     S2_BATCH_FIELDS,

@@ -28,7 +28,7 @@ import zlib
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from src.m1_crawling.limits import MAX_KEPT_FILE_BYTES, MAX_UNCOMPRESSED_BYTES
+from src.m1_crawling.fetch.limits import MAX_KEPT_FILE_BYTES, MAX_UNCOMPRESSED_BYTES
 
 logger = logging.getLogger(__name__)
 

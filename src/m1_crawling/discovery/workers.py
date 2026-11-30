@@ -10,7 +10,7 @@ import sys
 import time
 from typing import Any
 
-from src.m1_crawling.discovery_ids import iter_kaggle_rows, make_ids
+from src.m1_crawling.discovery.ids import iter_kaggle_rows, make_ids
 
 logger = logging.getLogger(__name__)
 

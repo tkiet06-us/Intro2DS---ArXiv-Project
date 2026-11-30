@@ -28,8 +28,8 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from src.common.utils_io import write_json
-from src.m1_crawling.fetch_sinks import Attempt, FileSink, MemorySink, Telemetry
-from src.m1_crawling.fetch_types import (
+from src.m1_crawling.fetch.limits import MAX_DOWNLOAD_BYTES
+from src.m1_crawling.fetch.models import (
     ALLOWED_HOST,
     CHUNK_BYTES,
     DEFAULT_TIMEOUT,
@@ -46,7 +46,7 @@ from src.m1_crawling.fetch_types import (
     meta_path,
     part_path,
 )
-from src.m1_crawling.limits import MAX_DOWNLOAD_BYTES
+from src.m1_crawling.fetch.sinks import Attempt, FileSink, MemorySink, Telemetry
 
 logger = logging.getLogger(__name__)
 

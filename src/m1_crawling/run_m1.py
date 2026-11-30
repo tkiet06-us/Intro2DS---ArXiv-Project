@@ -43,12 +43,13 @@ from pathlib import Path
 from typing import Any
 
 from src.common.utils_io import write_json
-from src.m1_crawling.crawl_log import load_log_state, summarize
-from src.m1_crawling.crawl_loop import run
-from src.m1_crawling.crawl_settings import CONTACT_ENV, LOG_NAME, CrawlerSettings
-from src.m1_crawling.downloader import PoliteFetcher
-from src.m1_crawling.fetch_types import MIN_DELAY_S
-from src.m1_crawling.m1_common import (
+from src.m1_crawling.crawl.log import load_log_state, summarize
+from src.m1_crawling.crawl.loop import run
+from src.m1_crawling.crawl.metadata import add_coverage, select_papers
+from src.m1_crawling.crawl.settings import CONTACT_ENV, LOG_NAME, CrawlerSettings
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import MIN_DELAY_S
+from src.m1_crawling.pipeline.common import (
     EXIT_BAD_INPUT,
     EXIT_DISCOVERY,
     EXIT_OK,
@@ -62,18 +63,21 @@ from src.m1_crawling.m1_common import (
     read_ranges,
     start_stage,
 )
-from src.m1_crawling.m1_report import build_stats, print_report, write_failure_reports
-from src.m1_crawling.metadata import add_coverage, select_papers
+from src.m1_crawling.pipeline.report import (
+    build_stats,
+    print_report,
+    write_failure_reports,
+)
 from src.m1_crawling.profiler import Profiler
-from src.m1_crawling.s2_api import run_s2_stage
-from src.m1_crawling.s2_client import S2Client
-from src.m1_crawling.s2_fetch import pending_ids
-from src.m1_crawling.s2_models import CrawlResult, S2Settings
+from src.m1_crawling.s2.api import run_s2_stage
+from src.m1_crawling.s2.client import S2Client
+from src.m1_crawling.s2.fetch import pending_ids
+from src.m1_crawling.s2.models import CrawlResult, S2Settings
 
 logger = logging.getLogger(__name__)
 
 
-DISCOVERY_MODULE = "src.m1_crawling.discovery"  # chạy bằng ``python -m`` từ thư mục gốc repo
+DISCOVERY_MODULE = "src.m1_crawling.discovery.cli"  # chạy bằng ``python -m`` từ thư mục gốc repo
 
 
 def run_discovery(args: argparse.Namespace, paths: Paths, contact: str) -> None:
