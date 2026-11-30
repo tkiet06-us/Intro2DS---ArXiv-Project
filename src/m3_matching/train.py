@@ -1,9 +1,9 @@
-"""P4-01 (Owner: Kiệt) – Huấn luyện, ablation chính sách nhãn A–D, so với Naive baseline, xuất predictions.
+"""P4-01 (Owner: Kiệt) – Huấn luyện, ablation chính sách nhãn A–C, so với Naive baseline, xuất predictions.
 
 Luồng chạy (``ml_design.md`` mục 2, 3, 8)::
 
     bibtex + references + data/labels/  ->  check_labels  ->  ma trận đặc trưng từng bài
-        -> với mỗi mô hình x chính sách huấn luyện (A, B, C, D): fit trên Train, đo Valid + LOPO
+        -> với mỗi mô hình x chính sách huấn luyện (A, B, C): fit trên Train, đo Valid + LOPO
         -> chọn chính sách theo MRR@5 trên Valid (bài manual ưu tiên), KHÔNG dùng Test
         -> fit lại trên Train với chính sách đã chọn, đo Valid và Test
         -> mô hình ML phải thắng Naive baseline (F01) trên Valid-manual mới được dùng
@@ -15,17 +15,25 @@ Chính sách nhãn khi train (mục 3.5; hàng = một BibTeX entry):
 Loại hàng                              Dùng khi train?                  Trọng số
 =====================================  ===============================  =================
 manual · matched                       có                               1.0
-manual · no_match_confirmed            không (chỉ cấu hình C)           1.0
-auto · matched                         có, che feature trùng luật       ``w_auto`` (<1)
-auto · unresolved                      không (mask, KHÔNG là mẫu âm)    –
+manual · no_match_confirmed            không                            –
+auto · matched                         có (B, C), che feature trùng luật ``w_auto``
+auto · unresolved                      không                            –
 =====================================  ===============================  =================
 
-A = chỉ manual matched · B = A + auto matched · C = B + manual no-match làm hàng âm ·
-D = đối chứng (A + toàn bộ auto, ``unresolved`` làm mẫu âm), **không bao giờ được chọn**.
+A = chỉ manual matched · B = A + auto matched với ``w_auto`` < 1 (0.1 / 0.3 / 0.5) ·
+C = A + auto matched với trọng số **bằng** manual (``w_auto`` = 1.0).
+Mọi chính sách chỉ dùng cặp matched: entry không khớp reference nào (no-match, unresolved)
+không phải nhãn nên không tạo cặp huấn luyện (phản hồi của giảng viên).
 
-Đánh giá: mọi entry đã gán nhãn nằm trong |Q|, kể cả no-match và ``unresolved`` (0 điểm).
+Đánh giá: |Q| chỉ gồm các entry **matched** (có ``groundtruth_arxiv_id``). Entry no-match và
+``unresolved`` không phải sample hợp lệ nên không được tính điểm (phản hồi của giảng viên).
+Ngưỡng "≥ 20 nhãn mỗi bài manual" và "≥ 100k nhãn manual" cũng chỉ đếm cặp matched.
+
+Split: ``split.json`` do ``src.m3_matching.split`` tạo; mỗi bài có thêm trường ``member``, và
+mỗi thành viên góp đúng 1 bài manual + 1 bài auto vào Valid và 1 + 1 vào Test.
 Chạy::
 
+    python -m src.m3_matching.split --labels data/labels --seed 42
     python -m src.m3_matching.train --bibtex data/processed/bibtex.parquet \\
         --references data/processed/references.parquet --labels data/labels --out-dir models \\
         --reports-dir reports --predictions data/predictions/predictions.parquet
@@ -100,6 +108,7 @@ class Paper:
     file_source: str | None = None  # label_source ghi trong file nhãn, để kiểm tra
     raw_texts: list[str | None] | None = None
     tensor: np.ndarray | None = None  # (m, n, F) thô, còn NaN
+    member: str | None = None  # thành viên sở hữu bài (theo split.json)
 
     @property
     def candidate_ids(self) -> list[str]:
@@ -253,6 +262,7 @@ def load_papers(
             entries=entries, candidates=cands, label_records=list(lf.get("records", [])),
             file_source=lf.get("label_source"),
             raw_texts=raws if any(r is not None for r in raws) else None,
+            member=split[aid].get("member"),
         ))
     return papers
 
@@ -267,13 +277,17 @@ AUTO_PUBS_PER_MEMBER = 2
 AUTO_MIN_FRACTION = 0.10  # tỉ lệ tối thiểu số bài auto trên số bài NGOÀI nhóm manual
 
 
+def _n_matched(paper: Paper) -> int:
+    return sum(1 for r in paper.label_records if r.status == MATCHED)
+
+
 def check_quota(
     papers: Sequence[Paper], *, members: int = 5, n_publications: int | None = None
 ) -> list[str]:
     """Kiểm tra ngưỡng gán nhãn TOÀN NHÓM của đề; trả về danh sách lỗi (rỗng = đạt).
 
     Đề (Data Labelling): nhóm ``k`` người cần ít nhất ``5k`` bài manual với tổng ít nhất
-    ``100k`` entry đã gán; bài auto phải chiếm ít nhất 10% số bài NGOÀI nhóm manual và không
+    ``100k`` nhãn matching (cặp entry-reference); bài auto phải chiếm ít nhất 10% số bài NGOÀI nhóm manual và không
     dưới ``2k`` bài. Ngưỡng ≥ 20 entry cho từng bài manual được kiểm ở :func:`check_labels`.
 
     Args:
@@ -288,14 +302,15 @@ def check_quota(
     errors: list[str] = []
     manual = [p for p in papers if p.source == MANUAL]
     auto = [p for p in papers if p.source == AUTO]
-    n_manual_entries = sum(len(p.label_records) for p in manual)
+    # "Nhãn" là cặp entry-reference ghép được: chỉ đếm record matched.
+    n_manual_entries = sum(_n_matched(p) for p in manual)
 
     need_manual = MANUAL_PUBS_PER_MEMBER * members
     if len(manual) < need_manual:
         errors.append(f"quota: {len(manual)} bài manual, cần >= {need_manual}")
     need_entries = MANUAL_ENTRIES_PER_MEMBER * members
     if n_manual_entries < need_entries:
-        errors.append(f"quota: {n_manual_entries} entry manual đã gán, cần >= {need_entries}")
+        errors.append(f"quota: {n_manual_entries} cặp matched manual, cần >= {need_entries}")
 
     need_auto = AUTO_PUBS_PER_MEMBER * members
     if n_publications is not None:
@@ -377,8 +392,8 @@ def check_labels(
             if missing:
                 errors.append(f"{tag}: bài auto thiếu nhãn cho {len(missing)} entry "
                               f"(ví dụ {sorted(missing)[:3]})")
-        elif p.source == MANUAL and len(p.label_records) < min_manual_entries:
-            errors.append(f"{tag}: bài manual chỉ có {len(p.label_records)} entry "
+        elif p.source == MANUAL and _n_matched(p) < min_manual_entries:
+            errors.append(f"{tag}: bài manual chỉ có {_n_matched(p)} cặp matched "
                           f"(cần >= {min_manual_entries})")
 
     counts: dict[tuple[str, str], int] = {}
@@ -391,6 +406,26 @@ def check_labels(
                               f"cần đúng {members}")
     if counts.get(("train", MANUAL), 0) == 0:
         errors.append("split: tập train không có bài manual")
+    # Quy ước nhóm: mỗi thành viên góp đúng 1 manual + 1 auto vào mỗi tập Valid/Test.
+    eval_papers = [p for p in papers if p.partition in ("valid", "test")]
+    no_member = [p.arxiv_id for p in eval_papers if not p.member]
+    if no_member:
+        errors.append(f"split: {len(no_member)} bài valid/test thiếu trường member "
+                      f"(ví dụ {no_member[:3]}); tạo lại split.json bằng src.m3_matching.split")
+    else:
+        names = sorted({p.member for p in eval_papers})
+        if len(names) != members:
+            errors.append(f"split: valid/test có {len(names)} thành viên ({names}), cần {members}")
+        per: dict[tuple[str, str, str], int] = {}
+        for p in eval_papers:
+            key = (p.member, p.partition, p.source)
+            per[key] = per.get(key, 0) + 1
+        for m in names:
+            for part in ("valid", "test"):
+                for src in SOURCES:
+                    if per.get((m, part, src), 0) != 1:
+                        errors.append(f"split: thành viên {m} có {per.get((m, part, src), 0)} bài "
+                                      f"{src} trong {part}, cần đúng 1")
     ids = [p.arxiv_id for p in papers]
     if len(ids) != len(set(ids)):
         errors.append("split: có bài xuất hiện nhiều lần")
@@ -496,7 +531,7 @@ def _rows_batch(
 # ----------------------------------------------------------------------- tập đánh giá
 @dataclass
 class EvalSet:
-    """Mọi entry đã gán nhãn của một nhóm bài (|Q| theo đề). ``truth`` None = không có đáp án."""
+    """Các entry matched của một nhóm bài (|Q| theo đề). ``truth`` luôn là một arXiv ID."""
 
     batch: RankingBatch | None
     truth: list[str | None]
@@ -513,9 +548,10 @@ def build_eval_set(papers: Sequence[Paper], filled: bool) -> EvalSet:
         index = {k: i for i, k in enumerate(p.keys)}
         rows, gold = [], []
         for rec in p.label_records:
-            if rec.citation_key in index:
+            # Chỉ nhãn matching là sample hợp lệ; no-match / unresolved không vào |Q|.
+            if rec.status == MATCHED and rec.citation_key in index:
                 rows.append(index[rec.citation_key])
-                gold.append(rec.groundtruth if rec.status == MATCHED else None)
+                gold.append(rec.groundtruth)
         if not rows:
             continue
         batches.append(_rows_batch(p, rows, filled, y_gold=gold))
@@ -553,36 +589,31 @@ def evaluate_partition(model: MatchingModel, filled: bool, cache: EvalCache,
 # =============================================================================
 @dataclass(frozen=True)
 class TrainPolicy:
-    name: str  # A | B | C | D
+    name: str  # A | B | C
     include_auto_matched: bool = False
     w_auto: float = 1.0
     mask_rule_features: bool = False
-    include_manual_no_match: bool = False
-    auto_unresolved_as_negative: bool = False  # chỉ cấu hình D (đối chứng)
 
     @property
     def label(self) -> str:
-        return self.name if self.name in ("A", "D") else f"{self.name}(w={self.w_auto:g})"
-
-    @property
-    def selectable(self) -> bool:
-        return self.name != "D"
+        return f"B(w={self.w_auto:g})" if self.name == "B" else self.name
 
 
 def policy_grid(w_auto: Sequence[float] = DEFAULT_W_AUTO) -> list[TrainPolicy]:
     grid = [TrainPolicy("A")]
     for w in w_auto:
         grid.append(TrainPolicy("B", include_auto_matched=True, w_auto=w, mask_rule_features=True))
-    for w in w_auto:
-        grid.append(TrainPolicy("C", include_auto_matched=True, w_auto=w, mask_rule_features=True,
-                                include_manual_no_match=True))
-    grid.append(TrainPolicy("D", include_auto_matched=True, w_auto=1.0,
-                            auto_unresolved_as_negative=True))
+    # C: manual và auto ngang nhau (w = 1.0), vẫn che feature trùng luật.
+    grid.append(TrainPolicy("C", include_auto_matched=True, w_auto=1.0, mask_rule_features=True))
     return grid
 
 
 def build_train_batch(papers: Sequence[Paper], policy: TrainPolicy, filled: bool) -> RankingBatch | None:
-    """Batch huấn luyện theo bảng 9.1 của ``ml_design``; ``None`` nếu không có hàng nào."""
+    """Batch huấn luyện: chỉ các cặp matched của bài Train; ``None`` nếu không có hàng nào.
+
+    Manual matched trọng số 1.0; auto matched (khi ``include_auto_matched``) trọng số
+    ``policy.w_auto``. Entry no-match / unresolved không phải nhãn nên bị bỏ qua.
+    """
     batches: list[RankingBatch] = []
     rules: list[str | None] = []
     for p in papers:
@@ -596,26 +627,16 @@ def build_train_batch(papers: Sequence[Paper], policy: TrainPolicy, filled: bool
             i = index.get(rec.citation_key)
             if i is None:
                 continue
+            if rec.status != MATCHED:  # no-match / unresolved: không phải nhãn
+                continue
             if p.source == MANUAL:
-                if rec.status == MATCHED:
-                    w = 1.0
-                elif rec.status == NO_MATCH and policy.include_manual_no_match:
-                    w = 1.0
-                else:
-                    continue
-                rule = None
+                w, rule = 1.0, None
+            elif policy.include_auto_matched:
+                w, rule = policy.w_auto, rec.rule
             else:
-                if not policy.include_auto_matched:
-                    continue
-                if rec.status == MATCHED:
-                    w = policy.w_auto
-                elif rec.status == UNRESOLVED and policy.auto_unresolved_as_negative:
-                    w = 1.0  # đối chứng D: cố ý coi null là âm cứng
-                else:
-                    continue  # unresolved: MASK khỏi loss, không phải mẫu âm
-                rule = rec.rule if rec.status == MATCHED else None
+                continue
             rows.append(i)
-            gold.append(rec.groundtruth if rec.status == MATCHED else None)
+            gold.append(rec.groundtruth)
             weights.append(w)
             row_rules.append(rule)
         if rows:
@@ -729,7 +750,7 @@ def lopo_manual(spec: ModelSpec, policy: TrainPolicy, train_papers: Sequence[Pap
     """Leave-one-publication-out trên các bài manual của Train: MRR@k gộp mọi entry bị giữ lại.
 
     Mỗi lần bỏ một bài manual ra khỏi dữ liệu train (bài auto giữ nguyên), fit, rồi đo chính bài
-    đó trên toàn bộ entry đã gán nhãn. Không dùng Valid hay Test.
+    đó trên các entry matched. Không dùng Valid hay Test.
     """
     predicted: list[list[str | None]] = []
     truth: list[str | None] = []
@@ -763,7 +784,7 @@ def run_ablation(
         for pol in policies:
             model = fit_policy(spec, train, pol)
             row: dict[str, Any] = {"model": spec.name, "policy": pol.name, "w_auto": pol.w_auto,
-                                   "label": pol.label, "selectable": pol.selectable}
+                                   "label": pol.label}
             if model is None:
                 row.update(valid_overall=float("nan"), valid_manual=float("nan"),
                            valid_auto=float("nan"), lopo_manual=float("nan"), fitted=False)
@@ -781,12 +802,12 @@ def run_ablation(
 def select_policy(rows: Sequence[Mapping[str, Any]], model_name: str,
                   policies: Sequence[TrainPolicy]) -> TrainPolicy | None:
     """Chọn chính sách của một mô hình: MRR Valid-manual cao nhất (nếu N/A thì Valid chung),
-    hòa thì LOPO-manual, hòa nữa thì cấu hình đứng trước (đơn giản hơn). Loại D (đối chứng).
+    hòa thì LOPO-manual, hòa nữa thì cấu hình đứng trước (đơn giản hơn).
     """
     by_label = {p.label: p for p in policies}
     best, best_key = None, None
     for i, r in enumerate(rows):
-        if r["model"] != model_name or not r["selectable"] or not r["fitted"]:
+        if r["model"] != model_name or not r["fitted"]:
             continue
         primary = _nz(r["valid_manual"], _nz(r["valid_overall"]))
         key = (primary, _nz(r["lopo_manual"]), -i)

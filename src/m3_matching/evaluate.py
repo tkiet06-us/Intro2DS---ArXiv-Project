@@ -2,9 +2,10 @@
 
 Quy ước đánh giá (đề M3 và ``ml_design.md`` mục 7, 9)
 -----------------------------------------------------
-* |Q| là **mọi entry đã gán nhãn** của tập đánh giá. Entry không có đáp án
-  (``no_match_confirmed``, hoặc ``unresolved`` của bài auto) vẫn nằm trong |Q| và nhận
-  0 điểm; đáp án ngoài top-5 cũng 0 điểm. Entry chưa gán nhãn **không** thuộc |Q|.
+* |Q| chỉ gồm các **nhãn matching**, tức entry có ``groundtruth_arxiv_id`` (theo phản hồi
+  của giảng viên: entry không có reference không phải sample hợp lệ). Entry không có đáp án
+  (``no_match_confirmed``, ``unresolved``) và entry chưa gán nhãn **không** thuộc |Q|; chúng
+  chỉ được đếm riêng (``n_no_answer``) để tham khảo. Đáp án ngoài top-5 được 0 điểm.
 * Báo cáo MRR@5 chung, rồi riêng bài ``manual`` và ``auto``. Nhóm con rỗng là ``nan``
   (N/A), không chia cho 0. MRR trên bài auto chủ yếu phản ánh mức đồng thuận với luật gán
   nhãn, nên kết luận chính dựa trên bài manual.
@@ -80,35 +81,39 @@ def mrr_at_k(
     k: int = K,
     select: Sequence[bool] | None = None,
 ) -> float:
-    """MRR@k trên các entry được chọn; ``nan`` (N/A) nếu không có entry nào."""
+    """MRR@k trên các entry được chọn **có đáp án** (``truth`` khác ``None``).
+
+    Entry ``truth is None`` không thuộc |Q| nên bị bỏ khỏi cả tử lẫn mẫu số. Trả ``nan`` (N/A)
+    nếu không còn entry nào.
+    """
     rr = reciprocal_ranks(predicted, truth, k)
+    keep = np.array([t is not None for t in truth], dtype=bool)
     if select is not None:
         sel = np.asarray(select, dtype=bool)
         if sel.shape != rr.shape:
             raise ValueError("select phải có một phần tử cho mỗi entry")
-        rr = rr[sel]
+        keep &= sel
+    rr = rr[keep]
     return float(rr.mean()) if rr.size else float("nan")
 
 
 def mrr(ranked: Sequence[Sequence[str | None]], truth: Sequence[str | None], k: int = K) -> float:
-    """Tương thích bản cũ: ``mrr(ranked, truth)``. Entry ``None`` vẫn nằm trong mẫu số."""
+    """Tương thích bản cũ: ``mrr(ranked, truth)``. Entry ``None`` không thuộc |Q|."""
     return mrr_at_k(ranked, truth, k)
 
 
 def _summary(rr: np.ndarray, answerable: np.ndarray, k: int) -> dict[str, Any]:
-    n = int(rr.size)
-    n_ans = int(answerable.sum())
+    """Chỉ số của một nhóm entry. ``n`` = |Q| = số entry có đáp án; entry không có đáp án chỉ
+    được đếm ở ``n_no_answer``, không ảnh hưởng ``mrr``/``hit@*``."""
+    q = rr[answerable]
+    n = int(q.size)
     nan = float("nan")
     return {
-        "mrr": float(rr.mean()) if n else nan,
+        "mrr": float(q.mean()) if n else nan,
         "n": n,
-        "n_answerable": n_ans,
-        # MRR tối đa đạt được: entry không có đáp án luôn 0 điểm (trần của bài toán).
-        "mrr_ceiling": n_ans / n if n else nan,
-        # Chỉ trên entry có đáp án: chất lượng xếp hạng không bị pha loãng bởi no-match.
-        "mrr_answerable": float(rr[answerable].mean()) if n_ans else nan,
-        f"hit@{k}": float((rr[answerable] > 0).mean()) if n_ans else nan,
-        "hit@1": float((rr[answerable] == 1.0).mean()) if n_ans else nan,
+        "n_no_answer": int(rr.size - n),
+        f"hit@{k}": float((q > 0).mean()) if n else nan,
+        "hit@1": float((q == 1.0).mean()) if n else nan,
     }
 
 
@@ -123,14 +128,14 @@ def mrr_report(
     """Báo cáo MRR@k: chung, theo nguồn nhãn (manual/auto) và theo từng bài.
 
     Args:
-        predicted: Top-k ID dự đoán của từng entry đã gán nhãn.
-        truth: ID đúng của từng entry, ``None`` nếu không có đáp án.
+        predicted: Top-k ID dự đoán của từng entry.
+        truth: ID đúng của từng entry, ``None`` nếu không có đáp án (bị loại khỏi |Q|).
         sources: ``"manual"``/``"auto"`` cho từng entry (bỏ trống thì chỉ có nhóm ``overall``).
         arxiv_ids: Bài chứa từng entry (bỏ trống thì không có ``by_publication``).
 
     Returns:
         ``{"k", "overall", "manual", "auto", "by_publication"}``; mỗi nhóm là dict gồm ``mrr``,
-        ``n`` (=|Q|), ``n_answerable``, ``mrr_ceiling``, ``mrr_answerable``, ``hit@k``, ``hit@1``.
+        ``n`` (=|Q|, chỉ entry có đáp án), ``n_no_answer``, ``hit@k``, ``hit@1``.
     """
     rr = reciprocal_ranks(predicted, truth, k)
     answerable = np.array([t is not None for t in truth], dtype=bool)
@@ -173,7 +178,7 @@ def evaluate_ranking(
 ) -> dict[str, Any]:
     """Xếp hạng ``batch`` bằng ``model.rank_ids`` rồi tính :func:`mrr_report`.
 
-    ``batch`` là ``RankingBatch`` có ``candidate_ids`` (mỗi query là một entry đã gán nhãn,
+    ``batch`` là ``RankingBatch`` có ``candidate_ids`` (mỗi query là một entry có đáp án,
     pool là toàn bộ reference của bài; **không** lấy mẫu). ``truth`` cùng thứ tự query.
     """
     if batch.n_queries != len(truth):

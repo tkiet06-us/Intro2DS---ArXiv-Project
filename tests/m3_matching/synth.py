@@ -82,8 +82,15 @@ def make_paper(rng: random.Random, arxiv_id: str, source: str, n_refs: int, n_ex
                                 label_status="matched" if rule else "unresolved",
                                 annotator=None, rule=rule, note=""))
     if source == "manual":
-        keep = n_labeled or 22
-        records = records[:max(keep, 20)]
+        # Giữ tới khi đủ ``keep`` cặp matched (ngưỡng đề tính trên cặp matched), phần còn lại
+        # là entry chưa gán nhãn.
+        keep, n_match, cut = max(n_labeled or 22, 20), 0, len(records)
+        for j, rec in enumerate(records):
+            n_match += rec["label_status"] == "matched"
+            if n_match >= keep:
+                cut = j + 1
+                break
+        records = records[:cut]
     return bib, refs, dict(arxiv_id=arxiv_id, label_source=source, labels=records)
 
 
@@ -101,9 +108,10 @@ def make_dataset(members: int = 2, n_train_manual: int = 6, n_train_auto: int = 
             + [("test", "manual")] * members + [("test", "auto")] * members)
     bib_rows, ref_rows, split, files = [], [], {}, {}
     empty_done = False
+    seen: dict[tuple[str, str], int] = {}
     for idx, (part, src) in enumerate(plan):
         aid = f"hep-th/{9900000 + idx}" if idx % 7 == 3 else f"2301.{10000 + idx:05d}"  # có cả ID cũ
-        n_refs = rng.randint(18, 26)
+        n_refs = rng.randint(34, 40) if src == "manual" else rng.randint(18, 26)
         b, r, doc = make_paper(rng, aid, src, n_refs, rng.randint(2, 6))
         if empty_pool_in_test and part == "test" and src == "auto" and not empty_done:
             r, empty_done = [], True
@@ -111,7 +119,9 @@ def make_dataset(members: int = 2, n_train_manual: int = 6, n_train_auto: int = 
                              for x in doc["labels"]]
         bib_rows += b
         ref_rows += r
-        split[aid] = dict(partition=part, label_source=src)
+        slot = seen.get((part, src), 0)
+        seen[(part, src)] = slot + 1
+        split[aid] = dict(partition=part, label_source=src, member=f"m{slot % members}")
         files[aid] = dict(label_source=src, records=[
             LabelRecord(x["citation_key"], x["groundtruth_arxiv_id"], x["label_status"],
                         x["rule"], x["annotator"]) for x in doc["labels"]])

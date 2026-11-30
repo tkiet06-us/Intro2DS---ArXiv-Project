@@ -36,13 +36,15 @@ def papers():
 def test_mrr_matches_design_example():
     pred = [["x", "A", None, None, None], ["B", None, None, None, None], list("pqrst"), [None] * 5]
     truth = ["A", "B", "Z", None]
-    assert E.mrr_at_k(pred, truth) == pytest.approx(0.375)          # ml_design mục 7
-    assert E.mrr(pred, truth) == pytest.approx(0.375)               # tên cũ còn dùng được
+    # |Q| = 3 entry có đáp án (entry None bị loại): (1/2 + 1 + 0) / 3.
+    assert E.mrr_at_k(pred, truth) == pytest.approx(0.5)
+    assert E.mrr(pred, truth) == pytest.approx(0.5)                 # tên cũ còn dùng được
 
 
-def test_none_truth_never_matches_none_cell_and_is_in_denominator():
+def test_none_truth_never_matches_none_cell_and_is_excluded_from_q():
     assert E.reciprocal_ranks([[None, None]], [None]).tolist() == [0.0]
-    assert E.mrr_at_k([["a"], [None]], ["a", None]) == 0.5           # no-match vẫn nằm trong |Q|
+    assert E.mrr_at_k([["a"], [None]], ["a", None]) == 1.0           # no-match KHÔNG thuộc |Q|
+    assert math.isnan(E.mrr_at_k([[None]], [None]))                  # |Q| rỗng -> N/A
 
 
 def test_answer_beyond_k_scores_zero_and_group_na():
@@ -51,10 +53,11 @@ def test_answer_beyond_k_scores_zero_and_group_na():
     assert rep["manual"]["mrr"] == 1.0 and math.isnan(rep["auto"]["mrr"]) and rep["auto"]["n"] == 0
 
 
-def test_report_ceiling_and_hit():
+def test_report_counts_only_matched_in_q():
     rep = E.mrr_report([["a"], ["z"], [None]], ["a", "b", None], sources=["manual"] * 3)
-    assert rep["overall"]["mrr_ceiling"] == pytest.approx(2 / 3)
-    assert rep["overall"]["hit@5"] == 0.5 and rep["overall"]["mrr_answerable"] == 0.5
+    o = rep["overall"]
+    assert o["n"] == 2 and o["n_no_answer"] == 1
+    assert o["mrr"] == 0.5 and o["hit@5"] == 0.5 and o["hit@1"] == 0.5
 
 
 def test_compare_with_baseline_verdicts():
@@ -193,7 +196,7 @@ def test_quota_detects_too_few_manual_entries():
     for p in manual:
         p.label_records = p.label_records[:1]
     errors = T.check_quota(ps, members=MEMBERS)
-    assert any("entry manual đã gán" in e for e in errors), errors
+    assert any("cặp matched manual" in e for e in errors), errors
 
 
 def test_quota_detects_auto_below_ten_percent(papers):
@@ -288,24 +291,30 @@ def test_policy_B_adds_auto_matched_with_weight_and_masks_rule_feature(papers):
     assert seen_auto > 0 and seen_url > 0
 
 
-def test_policy_C_adds_manual_no_match_rows_as_all_negative(papers):
-    c = T.build_train_batch(papers, T.TrainPolicy("C", True, 0.3, True, include_manual_no_match=True), False)
-    a = T.build_train_batch(papers, T.TrainPolicy("A"), False)
-    assert c.n_queries > a.n_queries
-    zero_rows = [y for y, _ in _pairs(c).values() if y.sum() == 0]
-    assert zero_rows and all(len(y) > 0 for y in zero_rows)
-    assert not any(y.sum() == 0 for y, _ in _pairs(a).values())
+def test_policy_grid_is_A_B_C_only():
+    assert [p.label for p in T.policy_grid((0.1, 0.3))] == ["A", "B(w=0.1)", "B(w=0.3)", "C"]
 
 
-def test_policy_D_counts_unresolved_as_negative_but_B_never_does(papers):
-    unresolved = {(p.arxiv_id, r.citation_key) for p in papers if p.partition == "train" and p.source == "auto"
-                  for r in p.label_records if r.status == "unresolved"}
-    assert unresolved
-    d = T.build_train_batch(papers, T.policy_grid()[-1], False)
-    assert T.policy_grid()[-1].name == "D" and not T.policy_grid()[-1].selectable
-    assert unresolved <= set(map(tuple, d.query_ids))
-    for pol in T.policy_grid()[:-1]:
-        assert not unresolved & set(map(tuple, T.build_train_batch(papers, pol, False).query_ids))
+def test_policy_C_weights_manual_and_auto_equally_matched_only(papers):
+    c = T.policy_grid()[-1]
+    assert c.label == "C" and c.w_auto == 1.0 and c.mask_rule_features and c.include_auto_matched
+    b = T.build_train_batch(papers, c, filled=False)
+    pairs = _pairs(b)
+    assert all((w == 1.0).all() for _, w in pairs.values())        # manual = auto = 1.0
+    sources = {p.arxiv_id: p.source for p in papers}
+    assert {sources[q[0]] for q in b.query_ids} == {"manual", "auto"}
+    b03 = T.build_train_batch(papers, T.TrainPolicy("B", True, 0.3, True), filled=False)
+    assert b.n_queries == b03.n_queries and np.array_equal(b.X, b03.X, equal_nan=True)  # khác B chỉ ở trọng số
+
+
+def test_no_policy_trains_on_unmatched_entries(papers):
+    unmatched = {(p.arxiv_id, r.citation_key) for p in papers if p.partition == "train"
+                 for r in p.label_records if r.status != "matched"}
+    assert unmatched                                               # có cả no-match (manual) và unresolved (auto)
+    for pol in T.policy_grid():
+        b = T.build_train_batch(papers, pol, False)
+        assert not unmatched & set(map(tuple, b.query_ids))
+        assert all(y.sum() == 1 for y, _ in _pairs(b).values())    # không có hàng toàn âm
 
 
 def test_train_batch_never_contains_valid_or_test(papers):
@@ -320,11 +329,33 @@ def test_relative_features_use_all_entries_not_only_labeled(papers):
     assert p.tensor.shape[:2] == (len(p.entries), len(p.candidates))
 
 
-def test_eval_set_includes_unresolved_and_no_match_in_denominator(papers):
-    es = T.build_eval_set([p for p in papers if p.partition == "test"], filled=False)
-    n_labeled = sum(len(p.label_records) for p in papers if p.partition == "test")
-    assert len(es.truth) == es.batch.n_queries == n_labeled
-    assert any(t is None for t in es.truth)
+def test_eval_set_contains_only_matched_entries(papers):
+    test = [p for p in papers if p.partition == "test"]
+    es = T.build_eval_set(test, filled=False)
+    n_matched = sum(r.status == "matched" for p in test for r in p.label_records)
+    assert any(r.status != "matched" for p in test for r in p.label_records)  # có no-match để loại
+    assert len(es.truth) == es.batch.n_queries == n_matched
+    assert all(t is not None for t in es.truth)
+
+
+def test_manual_threshold_counts_matched_pairs_only():
+    def fn(ps):
+        p = _first(ps, "manual")
+        p.label_records = ([r for r in p.label_records if r.status == "matched"][:19]
+                           + [T.LabelRecord(f"nm{i}", None, "no_match_confirmed") for i in range(10)])
+    assert any("cặp matched" in e and "cần >= 20" in e for e in _mutate(fn))
+
+
+@pytest.mark.parametrize("fn, fragment", [
+    # m1 góp 2 bài manual vào valid, m0 không góp bài nào
+    (lambda ps: setattr(next(p for p in ps if p.partition == "valid" and p.source == "manual"
+                             and p.member == "m0"), "member", "m1"), "cần đúng 1"),
+    (lambda ps: setattr(next(p for p in ps if p.partition == "test"), "member", None), "thiếu trường member"),
+    (lambda ps: [setattr(p, "member", "m0") for p in ps if p.partition in ("valid", "test")], "thành viên"),
+])
+def test_check_labels_requires_one_pair_per_member(fn, fragment):
+    errors = _mutate(fn)
+    assert any(fragment in e for e in errors), errors
 
 
 # =============================================================== train: LOPO + chọn chính sách
@@ -346,11 +377,11 @@ def test_lopo_never_trains_on_held_out_paper(papers, monkeypatch):
         assert held not in ids and len(ids) == len(train) - 1
 
 
-def test_select_policy_ignores_D_breaks_ties_with_lopo():
+def test_select_policy_breaks_ties_with_lopo():
     pols = T.policy_grid((0.1,))
-    mk = lambda lab, vm, lopo, sel=True: dict(model="m", label=lab, selectable=sel, fitted=True,  # noqa: E731
-                                              valid_manual=vm, valid_overall=vm, lopo_manual=lopo)
-    rows = [mk("A", 0.6, 0.5), mk("B(w=0.1)", 0.6, 0.7), mk("C(w=0.1)", 0.55, 0.9), mk("D", 0.99, 0.99, sel=False)]
+    mk = lambda lab, vm, lopo: dict(model="m", label=lab, fitted=True,  # noqa: E731
+                                    valid_manual=vm, valid_overall=vm, lopo_manual=lopo)
+    rows = [mk("A", 0.6, 0.5), mk("B(w=0.1)", 0.6, 0.7), mk("C", 0.55, 0.9)]
     assert T.select_policy(rows, "m", pols).label == "B(w=0.1)"
     nan = float("nan")
     rows2 = [mk("A", nan, 0.1), dict(mk("B(w=0.1)", 0.4, nan))]
@@ -380,7 +411,8 @@ def test_pipeline_end_to_end_beats_baseline_and_writes_valid_predictions(tmp_pat
     assert res["final_model"] in ("logreg", "lgbm") and res["vs_baseline_valid"][res["final_model"]]["beats_baseline"]
     for part in ("valid", "test"):
         assert set(res[part]) == {"baseline", "logreg", "lgbm"}
-        assert res[part]["baseline"]["overall"]["n"] == sum(len(p.label_records) for p in ps if p.partition == part)
+        assert res[part]["baseline"]["overall"]["n"] == sum(r.status == "matched" for p in ps
+                                                            if p.partition == part for r in p.label_records)
     # bảng predictions: một dòng cho MỌI entry, kể cả entry chưa gán nhãn
     table = pq.read_table(tmp_path / "pred.parquet")
     assert table.num_rows == sum(len(p.entries) for p in ps) == res["predictions"]["rows"]
