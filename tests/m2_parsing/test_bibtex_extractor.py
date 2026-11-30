@@ -526,6 +526,49 @@ def test_extract_bibtex_falls_back_to_bbl_and_converts_to_bib(tmp_path):
     assert bbl_file.is_file()  # file .bbl gốc vẫn được giữ nguyên
 
 
+def test_extract_bibitems_newblock_style_assigns_real_title_and_journal():
+    r"""Mẫu thật kiểu BibTeX/unsrt trong 2411-07265: \newblock tách field, {\em ...} là venue."""
+    bbl = r"""\begin{thebibliography}{10}
+\bibitem{vaswani2017attention}
+A~Vaswani.
+\newblock Attention is all you need.
+\newblock {\em Advances in Neural Information Processing Systems}, 2017.
+
+\bibitem{kim2021viltvisionandlanguagetransformerconvolution}
+Wonjae Kim, Bokyung Son, and Ildoo Kim.
+\newblock Vilt: Vision-and-language transformer without convolution or region supervision, 2021.
+
+\bibitem{vinyals2015show}
+Oriol Vinyals, Alexander Toshev, Samy Bengio, and Dumitru Erhan.
+\newblock Show and tell: A neural image caption generator.
+\newblock In {\em Proceedings of the IEEE conference on computer vision and pattern recognition}, pages 3156--3164, 2015.
+\end{thebibliography}
+"""
+    by_key = {entry["citation_key"]: entry for entry in extract_bibitems(bbl)}
+
+    vaswani = by_key["vaswani2017attention"]
+    assert vaswani["title"] == "Attention is all you need"
+    assert vaswani["authors"] == ["A Vaswani"]
+    assert vaswani["journal"] == "Advances in Neural Information Processing Systems"
+    assert vaswani["year"] == 2017
+
+    kim = by_key["kim2021viltvisionandlanguagetransformerconvolution"]
+    assert kim["title"] == "Vilt: Vision-and-language transformer without convolution or region supervision"
+    assert kim["authors"] == ["Wonjae Kim", "Bokyung Son", "Ildoo Kim"]
+    assert kim["journal"] is None
+    assert kim["year"] == 2021
+
+    vinyals = by_key["vinyals2015show"]
+    assert vinyals["title"] == "Show and tell: A neural image caption generator"
+    assert vinyals["authors"] == [
+        "Oriol Vinyals",
+        "Alexander Toshev",
+        "Samy Bengio",
+        "Dumitru Erhan",
+    ]
+    assert vinyals["journal"] == "Proceedings of the IEEE conference on computer vision and pattern recognition"
+
+
 def test_parse_bbl_supports_amsrefs_and_keeps_unparseable_bbl(tmp_path):
     ams_bbl = tmp_path / "ams.bbl"
     ams_bbl.write_text(

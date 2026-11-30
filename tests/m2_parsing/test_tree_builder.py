@@ -422,6 +422,17 @@ Text follows.
     assert _headings(_build(tex)) == ["Main results", "BRDF estimation."]
 
 
+def test_safe_custom_macro_section_wrapper_becomes_heading():
+    """Macro dạng ``\\newcommand{\\x}[1]{\\section{#1}}`` phải expand thành heading, không crash."""
+    tex = r"""\documentclass{article}
+\newcommand{\mysec}[1]{\section{#1}}
+\begin{document}
+\mysec{Introduction}
+Text follows.
+\end{document}"""
+    assert _headings(_build(tex)) == ["Introduction"]
+
+
 def test_inline_wrapper_macro_not_promoted_to_heading():
     tex = r"""\documentclass{article}
 \newcommand{\blue}[1]{\textcolor{blue}{#1}}

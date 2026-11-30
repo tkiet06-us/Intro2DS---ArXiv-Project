@@ -204,7 +204,7 @@ _COMMAND_DEF = re.compile(
     r"\\(?:new|re)command\s*\{\s*\\(?P<name>[A-Za-z@]+)\s*\}(?:\s*\[(?P<n>\d+)\])?\s*\{"
 )
 _HEADING_WRAPPER = re.compile(
-    r"\\(?:section|subsection|subsubsection|paragraph|subparagraph)(?![A-Za-z])\*?\s*\{\s*#1\s*\}"
+    r"\\(?P<kind>section|subsection|subsubsection|paragraph|subparagraph)(?![A-Za-z])\*?\s*\{\s*#1\s*\}"
 )
 _BOLD_PSEUDO_HEADING = re.compile(
     r"(?m)^[ \t]*(?:\\noindent[ \t]*)?\\textbf[ \t]*\{[ \t]*(?P<title>[^{}]{3,120}?)[ \t]*\}[ \t]*$"
@@ -296,7 +296,7 @@ def _safe_macro_defs(text: str) -> tuple[dict[str, str], set[str]]:
             continue
         heading = _HEADING_WRAPPER.fullmatch(flat) if flat.count("#1") == 1 else None
         if heading:
-            headings[match.group("name")] = heading.group(1)
+            headings[match.group("name")] = heading.group("kind")
         elif flat == "#1":
             # Chỉ macro có tên ngữ nghĩa heading mới tạo heading. Các wrapper inline
             # (\blue, \RebuttalChange, \Tofill...) phải unwrap thành text thường,

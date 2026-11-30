@@ -38,6 +38,10 @@ _THEBIBLIOGRAPHY_END_RE = re.compile(r"\\end\s*\{\s*thebibliography\s*\}", re.IG
 _DOCUMENT_END_RE = re.compile(r"\\end\s*\{\s*document\s*\}", re.IGNORECASE)
 _BIB_RESOURCE_RE = re.compile(r"\\(?:bibliography|addbibresource)\s*\{([^{}]+)\}", re.IGNORECASE)
 
+# .bbl do BibTeX/unsrt sinh ra: các trường nằm ở các \newblock riêng biệt.
+_BBL_NEW_BLOCK_RE = re.compile(r"\\newblock\b", re.IGNORECASE)
+_BBL_PAGES_RE = re.compile(r"\bpages?\s+[\d\-\–]+", re.IGNORECASE)
+
 # Năm 4 chữ số, không dính vào chữ số khác (tránh cắt "20201").
 _YEAR_RE = re.compile(r"(?<![\d.])((?:18|19|20|21)\d{2})[a-z]?(?!\d|\.\d)", re.IGNORECASE)
 
@@ -545,6 +549,74 @@ def _is_valid_title(
     return True
 
 
+# ---------------------------------------------------------------------------
+# Nguồn 1a: .bbl kiểu BibTeX/unsrt với các \newblock
+# ---------------------------------------------------------------------------
+def _strip_bbl_year_tail(block: str) -> str:
+    """Bỏ năm đứng cuối block ( ``Title, 2021.`` → ``Title`` ), giữ năm ở giữa tiêu đề."""
+    text = block.strip()
+    _, span = _find_year(text)
+    if span is None:
+        return text
+    if text[span[1] :].strip(" \t\r\n,;:.)"):
+        return text
+    return text[: span[0]].strip(" \t\r\n,;:.")
+
+
+def _parse_bbl_bibitem(citation_key: str, raw_text: str) -> dict | None:
+    r"""Parse riêng ``\bibitem`` có ``\newblock``; trả ``None`` nếu không phải dạng này.
+
+    Với file ``.bbl`` do BibTeX sinh ra, cấu trúc thường là::
+
+        \bibitem{key}
+        Authors.
+        \newblock Title.
+        \newblock {\em Journal}, year.
+
+    Parser chung ``_parse_entry()`` sẽ nhầm ``{\em Journal}`` thành title và tách sai
+    tác giả qua dấu phẩy. Ở đây tách theo ``\newblock``: block đầu là tác giả, block
+    hợp lệ đầu tiên sau đó là title, các block còn lại là venue/journal.
+    """
+    source = raw_text.strip()
+    blocks = [block.strip() for block in _BBL_NEW_BLOCK_RE.split(source) if block.strip()]
+    if len(blocks) < 2:
+        return None
+
+    authors = _authors_from_text(blocks[0])
+    if not authors:
+        return None
+
+    year, _ = _find_year(source)
+    chosen_index: int | None = None
+    title: str | None = None
+    for index, block in enumerate(blocks[1:], start=1):
+        text = _latex_to_text(_strip_bbl_year_tail(block))
+        if text and _is_valid_title(text, authors=authors):
+            chosen_index, title = index, text
+            break
+    if chosen_index is None or title is None:
+        return None
+
+    suffix_blocks = [
+        block for index, block in enumerate(blocks[1:], start=1) if index != chosen_index
+    ]
+    suffix = _BBL_PAGES_RE.sub(" ", ", ".join(suffix_blocks))
+    journal = _journal_from_suffix(suffix)
+    if journal:
+        journal = re.sub(r"^in\s+", "", journal.strip(), flags=re.IGNORECASE).strip(" ,;:.")
+
+    return {
+        "citation_key": citation_key.strip(),
+        "entry_type": "misc",
+        "title": title,
+        "authors": authors,
+        "year": year,
+        "doi": _find_doi(source),
+        "journal": journal or None,
+        "url": _find_url(source),
+    }
+
+
 def _parse_entry(citation_key: str, raw_text: str, entry_type: str = "misc") -> dict:
     """Phân tích một entry từ thân ``\\bibitem`` hoặc một entry ``.bib`` đã tách field."""
     raw_text = _strip_comments(raw_text).strip()
@@ -667,7 +739,11 @@ def extract_bibitems(latex: str) -> list[dict]:
                 boundary = min(boundary, found.start())
         citation_key = match.group("key").strip()
         if citation_key:
-            entries.append(_parse_entry(citation_key, source[body_start:boundary]))
+            body = source[body_start:boundary]
+            entries.append(
+                _parse_bbl_bibitem(citation_key, body)
+                or _parse_entry(citation_key, body)
+            )
     return entries
 
 
