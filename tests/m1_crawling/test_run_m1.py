@@ -1,8 +1,15 @@
-import io, json, tarfile, threading, time
+import io
+import json
+import tarfile
+import threading
+import time
 from types import SimpleNamespace
-import pytest
+
 from src.common.utils_io import read_json, write_json
-from src.m1_crawling import crawler, run_m1, s2_api
+from src.m1_crawling import run_m1
+from src.m1_crawling.crawl import crawler as crawler
+from src.m1_crawling.s2 import api as s2_api
+from src.m1_crawling.s2 import models as s2_models
 
 TEX = b"\\documentclass{article}\n\\begin{document}\nHi.\n\\end{document}\n"
 
@@ -54,7 +61,7 @@ def prep(tmp, n=5):
     (d / "discovery_t.jsonl").write_text("\n".join(json.dumps(r) for r in rows(n)), encoding="utf-8")
     a = ArxivSession(); s = S2Session()
     f = crawler.PoliteFetcher("UA", 3.0, session=a, sleep=lambda _s: None)
-    c = s2_api.S2Client(s2_api.S2Settings(delay_seconds=0, api_key="k"), session=s)
+    c = s2_api.S2Client(s2_models.S2Settings(delay_seconds=0, api_key="k"), session=s)
     return a, s, f, c
 
 def test_both_stages_run_in_own_threads_and_stats_are_written(tmp_path):
@@ -76,7 +83,7 @@ def test_rerun_resumes_without_requests(tmp_path):
     run_m1.run_pipeline(args(tmp_path), "a@b.c", fetcher=f, s2_client=c)
     a2 = ArxivSession(); s2 = S2Session()
     f2 = crawler.PoliteFetcher("UA", 3.0, session=a2, sleep=lambda _s: None)
-    c2 = s2_api.S2Client(s2_api.S2Settings(delay_seconds=0, api_key="k"), session=s2)
+    c2 = s2_api.S2Client(s2_models.S2Settings(delay_seconds=0, api_key="k"), session=s2)
     assert run_m1.run_pipeline(args(tmp_path), "a@b.c", fetcher=f2, s2_client=c2) == 0
     assert not a2.threads and not s2.threads
 
@@ -91,11 +98,11 @@ def test_arxiv_block_does_not_stop_s2_and_gives_exit_3(tmp_path):
 
 def test_validation():
     ns = run_m1.build_parser().parse_args(["--name", "x", "--skip_discovery"])
-    assert "id_start" in run_m1._validate(ns, "a@b.c")
+    assert "id_start" in run_m1.validate_args(ns, "a@b.c")
     ns = run_m1.build_parser().parse_args(["--name", "x", "--id-start", "2506.00001", "--id_end", "2506.00002"])
-    assert "kaggle" in run_m1._validate(ns, "a@b.c")
+    assert "kaggle" in run_m1.validate_args(ns, "a@b.c")
     ns.skip_discovery = True
-    assert run_m1._validate(ns, None) and run_m1._validate(ns, "a@b.c") is None
+    assert run_m1.validate_args(ns, None) and run_m1.validate_args(ns, "a@b.c") is None
 
 def test_discovery_runs_inside_profiler_and_system_peak_ram_is_reported(tmp_path, monkeypatch):
     a, s, f, c = prep(tmp_path)

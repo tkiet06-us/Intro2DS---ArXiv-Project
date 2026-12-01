@@ -71,26 +71,37 @@ def build_parser() -> argparse.ArgumentParser:
     add("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     add("--name", default=DEFAULT_NAME, help="Ten bo du lieu (dung chung cho ca hai stage)")
     add("--contact", default=None, help="Email User-Agent (hoac bien moi truong ARXIV_CONTACT)")
-    add("--kaggle_json", type=Path, default=None, help="Snapshot Kaggle (can khi M1 chay discovery)")
+    add(
+        "--kaggle_json", type=Path, default=None, help="Snapshot Kaggle (can khi M1 chay discovery)"
+    )
     add("--data_root", type=Path, default=Path("data/raw"), help="Thu muc goc du lieu M1")
     add("--processed_root", type=Path, default=Path("data/processed"), help="Thu muc xuat M2")
     add("--reports", type=Path, default=Path("reports"))
     add("--limit", type=int, default=None, help="Chi chay N bai dau (chay thu / benchmark)")
-    add("--skip_discovery", action="store_true", help="Bo qua discovery, dung file discovery_<name>.jsonl co san")
+    add(
+        "--skip_discovery",
+        action="store_true",
+        help="Bo qua discovery, dung file discovery_<name>.jsonl co san",
+    )
     add("--no_resume", action="store_true", help="Bo checkpoint, chay lai stage dang chay tu dau")
     add("--retry_failed", action="store_true", help="M2: khi resume, thu lai cac bai status failed")
     add("--no_worker", action="store_true", help="M2 xu ly bai ngay trong tien trinh chinh")
     # Các cờ hay dùng của M1 (hướng dẫn P3-02a) được chuyển tiếp nguyên vẹn xuống run_m1.
     add("--delay", type=float, default=None, help="M1: giay giua 2 request arXiv (>=3)")
     add("--max_disk_gb", type=float, default=None, help="M1: dung khi output vuot nguong (GB)")
-    add("--max_consecutive_errors", type=int, default=None, help="M1: so loi lien tiep truoc khi dung")
+    add(
+        "--max_consecutive_errors",
+        type=int,
+        default=None,
+        help="M1: so loi lien tiep truoc khi dung",
+    )
     add("--s2_batch", type=int, default=None, help="M1: so bai moi lo POST /paper/batch cua S2")
     add("--skip_crawl", action="store_true", help="M1: khong tai arXiv")
     add("--skip_s2", action="store_true", help="M1: khong goi Semantic Scholar")
     return parser
 
 
-def _validate(args: argparse.Namespace) -> str | None:
+def validate_args(args: argparse.Namespace) -> str | None:
     """Trả thông báo lỗi tham số, hoặc None nếu hợp lệ."""
     if args.stage not in STAGES:
         return f"--stage phai la mot trong {', '.join(STAGES)}"
@@ -228,13 +239,14 @@ def _m1_argv(
 def _run_m1(args: argparse.Namespace, name: str, limit: int | None) -> int:
     """Chạy stage M1 qua adapter; trả mã thoát RIÊNG của ``run_m1`` (``--stage m1`` giữ nguyên)."""
     from src.m1_crawling import run_m1
+    from src.m1_crawling.crawl.settings import CONTACT_ENV
 
     skip_discovery = _should_skip_discovery(args, name)
     stage_args = run_m1.build_parser().parse_args(
         _m1_argv(args, name, limit, skip_discovery=skip_discovery)
     )
-    contact = args.contact or os.environ.get(run_m1.crawler.CONTACT_ENV)
-    problem = run_m1._validate(stage_args, contact)
+    contact = args.contact or os.environ.get(CONTACT_ENV)
+    problem = run_m1.validate_args(stage_args, contact)
     if problem:
         logger.error("LOI M1: %s", problem)
         return run_m1.EXIT_BAD_INPUT
@@ -308,7 +320,8 @@ def _dispatch(args: argparse.Namespace) -> int:
     sample_name = f"{args.name}_sample"
     logger.warning(
         "Stage 'all' chi de chay thu (toi da %d bai, ten '%s'), KHONG dung de benchmark.",
-        limit, sample_name,
+        limit,
+        sample_name,
     )
     m1_code = _run_m1(args, sample_name, limit)
     if m1_code not in _M1_CONTINUE_CODES:
@@ -323,7 +336,7 @@ def main(argv: list[str] | None = None) -> int:
     """Điểm vào runner. Trả mã thoát (xem docstring module)."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = build_parser().parse_args(argv)
-    problem = _validate(args)
+    problem = validate_args(args)
     if problem:
         logger.error("LOI: %s", problem)
         return EXIT_BAD_INPUT

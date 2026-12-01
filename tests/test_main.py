@@ -14,7 +14,9 @@ import pytest
 import yaml
 
 from src import main as runner
-from src.m1_crawling import crawler, run_m1
+from src.m1_crawling import run_m1
+from src.m1_crawling.crawl import settings as crawl_settings
+from src.m1_crawling.pipeline import common as m1_common
 from src.m2_parsing import run_m2
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -133,7 +135,7 @@ def test_stage_m1_dispatches_only_m1(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         captured["args"] = args
         captured["contact"] = contact
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     monkeypatch.setattr(run_m1, "run_pipeline", fake_pipeline)
     monkeypatch.setattr(run_m2, "run_stage", _fail_if_called)
@@ -145,8 +147,8 @@ def test_stage_m1_dispatches_only_m1(monkeypatch: pytest.MonkeyPatch, tmp_path: 
 
 @pytest.mark.parametrize(
     "m1_code",
-    [run_m1.EXIT_PARTIAL, run_m1.EXIT_BLOCKED, run_m1.EXIT_ABORTED, run_m1.EXIT_DISK,
-     run_m1.EXIT_DISCOVERY],
+    [m1_common.EXIT_PARTIAL, m1_common.EXIT_BLOCKED, m1_common.EXIT_ABORTED, m1_common.EXIT_DISK,
+     m1_common.EXIT_DISCOVERY],
 )  # fmt: skip
 def test_stage_m1_returns_native_exit_codes(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, m1_code: int
@@ -162,7 +164,7 @@ def test_m1_flags_forwarded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         seen["m1"] = args
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     monkeypatch.setattr(run_m1, "run_pipeline", fake_pipeline)
     argv = _base_argv(tmp_path, "m1") + [
@@ -173,7 +175,7 @@ def test_m1_flags_forwarded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
         "--skip_crawl",
         "--skip_s2",
     ]  # fmt: skip
-    assert runner.main(argv) == run_m1.EXIT_OK
+    assert runner.main(argv) == m1_common.EXIT_OK
     m1_args = seen["m1"]
     assert m1_args.delay == 4.5  # type: ignore[attr-defined]
     assert m1_args.max_disk_gb == 25  # type: ignore[attr-defined]
@@ -245,7 +247,7 @@ def test_stage_all_runs_m1_then_m2_with_limit_and_sample_name(
         order.append("m1")
         seen["m1_name"] = args.name
         seen["m1_limit"] = args.limit
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     def fake_stage(args: object) -> int:
         order.append("m2")
@@ -277,7 +279,7 @@ def test_custom_name_propagates_with_sample_suffix(
 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         seen["m1_name"] = args.name
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     def fake_stage(args: object) -> int:
         seen["m2_name"] = args.name
@@ -301,7 +303,7 @@ def test_resume_flags_map_to_stages(
 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         seen["m1"] = args
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     def fake_stage(args: object) -> int:
         seen["m2"] = args
@@ -340,7 +342,7 @@ def test_no_worker_propagates_to_m2(monkeypatch: pytest.MonkeyPatch, tmp_path: P
 
 def test_all_stops_when_m1_fails_hard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """M1 lỗi nặng (mã >= 2) -> dừng, không chạy M2, exit 1."""
-    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: run_m1.EXIT_DISCOVERY)
+    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: m1_common.EXIT_DISCOVERY)
     monkeypatch.setattr(run_m2, "run_stage", _fail_if_called)
 
     assert runner.main(_base_argv(tmp_path, "all", limit=2)) == runner.EXIT_BAD_INPUT
@@ -354,7 +356,7 @@ def test_all_continues_after_m1_partial(monkeypatch: pytest.MonkeyPatch, tmp_pat
         calls.append("m2")
         return run_m2.EXIT_OK
 
-    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: run_m1.EXIT_PARTIAL)
+    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: m1_common.EXIT_PARTIAL)
     monkeypatch.setattr(run_m2, "run_stage", fake_stage)
 
     assert runner.main(_base_argv(tmp_path, "all", limit=2)) == runner.EXIT_BAD_INPUT
@@ -365,7 +367,7 @@ def test_all_returns_130_when_m2_interrupted(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """M2 bị ngắt -> runner trả 130."""
-    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: run_m1.EXIT_OK)
+    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: m1_common.EXIT_OK)
     monkeypatch.setattr(run_m2, "run_stage", lambda args: run_m2.EXIT_INTERRUPTED)
 
     assert runner.main(_base_argv(tmp_path, "all", limit=2)) == runner.EXIT_INTERRUPTED
@@ -400,7 +402,7 @@ def test_m1_missing_contact_returns_native_bad_input(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Thiếu ``--contact`` và biến môi trường -> trả mã sai tham số RIÊNG của M1 (2)."""
-    monkeypatch.delenv(crawler.CONTACT_ENV, raising=False)
+    monkeypatch.delenv(crawl_settings.CONTACT_ENV, raising=False)
     monkeypatch.setattr(run_m1, "run_pipeline", _fail_if_called)
 
     argv = [
@@ -410,7 +412,7 @@ def test_m1_missing_contact_returns_native_bad_input(
         "--kaggle_json", str(_kaggle(tmp_path)),
         "--config", str(_config(tmp_path)),
     ]
-    assert runner.main(argv) == run_m1.EXIT_BAD_INPUT
+    assert runner.main(argv) == m1_common.EXIT_BAD_INPUT
 
 
 def _raise_keyboard_interrupt(*args: object, **kwargs: object) -> int:
@@ -426,7 +428,7 @@ def _raise_keyboard_interrupt(*args: object, **kwargs: object) -> int:
 def test_stage_m1_does_not_import_m2(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Chạy ``--stage m1`` không import ``src.m2_parsing.run_m2`` (giữ số đo RAM sạch)."""
     removed = sys.modules.pop("src.m2_parsing.run_m2", None)
-    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: run_m1.EXIT_OK)
+    monkeypatch.setattr(run_m1, "run_pipeline", lambda *a, **k: m1_common.EXIT_OK)
     try:
         assert runner.main(_base_argv(tmp_path, "m1")) == runner.EXIT_OK
         assert "src.m2_parsing.run_m2" not in sys.modules
@@ -468,7 +470,7 @@ def test_skip_discovery_explicit_propagates(
 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         seen["m1"] = args
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     monkeypatch.setattr(run_m1, "run_pipeline", fake_pipeline)
 
@@ -492,7 +494,7 @@ def test_auto_detect_existing_discovery_file(
 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         seen["m1"] = args
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     monkeypatch.setattr(run_m1, "run_pipeline", fake_pipeline)
 
@@ -522,7 +524,7 @@ def test_no_resume_without_kaggle_still_uses_existing_discovery(
 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         seen["m1"] = args
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     monkeypatch.setattr(run_m1, "run_pipeline", fake_pipeline)
 
@@ -542,7 +544,7 @@ def test_no_resume_without_kaggle_still_uses_existing_discovery(
         "--data_root", str(data_root),
         "--no_resume",
     ]
-    assert runner.main(argv) == run_m1.EXIT_OK
+    assert runner.main(argv) == m1_common.EXIT_OK
     assert seen["m1"].skip_discovery is True  # type: ignore[attr-defined]
     assert seen["m1"].fresh_crawl is True  # type: ignore[attr-defined]
 
@@ -555,7 +557,7 @@ def test_auto_detect_shared_25k_discovery_file(
 
     def fake_pipeline(args: object, contact: str, *extra: object) -> int:
         seen["m1"] = args
-        return run_m1.EXIT_OK
+        return m1_common.EXIT_OK
 
     monkeypatch.setattr(run_m1, "run_pipeline", fake_pipeline)
 
