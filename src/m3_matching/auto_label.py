@@ -23,7 +23,7 @@ Cách chạy (từ thư mục gốc repo)::
 
     # Sinh file nhãn auto cho các bài trong danh sách
     python -m src.m3_matching.auto_label label --raw-root data/raw/papers_kiet \\
-        --ids-file data/labels/auto_ids.txt --out-dir data/labels --one-to-one
+        --ids-file data/labels/auto_ids.txt --one-to-one   # ghi vào data/labels/m3_label_result
 
     # Ước lượng recall theo chiều ngược (chưa cần nhãn tay): xuất ứng viên KHÔNG được gán để soát
     python -m src.m3_matching.auto_label audit --raw-root data/raw/papers_all \\
@@ -708,7 +708,9 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--rules", nargs="*", default=None, help="mặc định = chuỗi luật mặc định")
     au.add_argument("--out", type=Path, default=Path("reports/auto_label_audit.csv"))
     lb = sub.choices["label"]
-    lb.add_argument("--out-dir", type=Path, default=Path("data/labels"))
+    lb.add_argument("--out-dir", type=Path, default=Path("data/labels/m3_label_result"),
+                    help="thư mục ghi file nhãn auto <yymm-id>.json, chung với nhãn tay "
+                         "(mặc định: data/labels/m3_label_result)")
     lb.add_argument("--rules", nargs="*", default=None,
                     help=f"tên luật theo thứ tự ưu tiên; mặc định {list(DEFAULT_RULE_NAMES)}")
     return ap

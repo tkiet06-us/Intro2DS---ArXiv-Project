@@ -10,7 +10,8 @@ Các lệnh (chạy từ thư mục gốc repo):
     export    : tạo phiếu ``<thư mục>/<thành viên>/<yymm-id>.xlsx`` cho bài chưa có phiếu; phiếu
                 của bài không còn trong assignment được dời vào ``<thư mục>/_khong_dung/``
     status    : đọc các phiếu đã thu về, in tiến độ và lỗi của từng người
-    import    : phiếu đạt -> ``data/labels/<yymm-id>.json`` (``label_source = "manual"``)
+    import    : phiếu đạt -> ``data/labels/m3_label_result/<yymm-id>.json``
+                (``label_source = "manual"``)
     auto-pool : chọn 10% số bài (chưa gán tay) trong dải của từng người để gán TỰ ĐỘNG
     agree     : (tùy chọn, cần ``select --cross``) so hai người cùng gán một bài
     repair    : sửa danh sách thả xuống của phiếu tạo bởi bản cũ
@@ -67,7 +68,7 @@ SHEET_CANDS = "ung_vien"
 SHEET_INFO = "thong_tin"
 LABEL_HEADER = ["#", "citation_key", "title", "authors", "year", "journal", "doi_url",
                 "goi_y_1", "goi_y_2", "goi_y_3", "answer", "note"]
-ROLES = ("main", "spare", "cross")  # chính / dự phòng / chéo (đo đồng thuận)
+ROLES = ("main", "cross")  # bài gán tay chính thức / bài chéo (đo đồng thuận)
 MIN_PAIRS_PER_PAPER = 20  # đề + giảng viên: mỗi bài gán tay >= 20 CẶP khớp
 MIN_PAIRS_PER_MEMBER = 100  # >= 100 cặp khớp mỗi thành viên
 MIN_PAPERS_PER_MEMBER = 5  # >= 5 bài đạt mỗi thành viên
@@ -194,7 +195,7 @@ def _pick_eligible(
 
 
 def select_papers(
-    root: Path, members: Sequence[str], *, per_member: int, spare: int, cross: bool,
+    root: Path, members: Sequence[str], *, per_member: int, cross: bool,
     min_entries: int, max_entries: int, min_candidates: int, scan: int | None, seed: int,
     ranges: dict[str, IdRange] | None = None, keep: dict[str, list[str]] | None = None,
     exclude: set[str] | None = None,
@@ -203,7 +204,7 @@ def select_papers(
 
     Điều kiện: có ``refs.bib`` (M2), ``min_entries <= số entry <= max_entries`` và pool
     ``>= min_candidates`` ứng viên (cần nhiều ứng viên vì mỗi bài phải có >= 20 CẶP khớp).
-    Mỗi người nhận ``per_member`` bài chính + ``spare`` bài dự phòng; nếu ``cross`` thì thêm 1
+    Mỗi người nhận ``per_member`` bài gán tay chính thức; nếu ``cross`` thì thêm 1
     bài "chéo" = bài chính đầu tiên của người kế tiếp.
 
     Có ``ranges`` thì bài của mỗi người chỉ lấy trong dải ID cá nhân của người đó (dải đã
@@ -221,7 +222,7 @@ def select_papers(
     rng = random.Random(seed)
     dirs = [root / name for name in sorted(os.listdir(root)) if _NEW_ID_RE.fullmatch(name.replace("-", "."))]
     rng.shuffle(dirs)
-    k = per_member + spare
+    k = per_member
     crit = dict(min_entries=min_entries, max_entries=max_entries, min_candidates=min_candidates)
     keep = keep or {}
     hint = "Nới --min-entries/--max-entries/--min-candidates hoặc tăng --scan."
@@ -258,9 +259,9 @@ def select_papers(
     rows: list[dict] = []
     first_main: dict[str, dict] = {}
     for member in members:
-        for j, (paper, title) in enumerate(by_member[member]):
+        for paper, title in by_member[member]:
             row = {"arxiv_id": paper.arxiv_id, "member": member,
-                   "role": "main" if j < per_member else "spare",
+                   "role": "main",
                    "n_entries": len(paper.entries), "n_candidates": len(paper.candidates),
                    "title": title}
             rows.append(row)
@@ -404,7 +405,8 @@ def worksheet_path(out_dir: Path, member: str, arxiv_id: str) -> Path:
 
 
 def find_sheet(sheets_dir: Path, member: str, arxiv_id: str) -> Path | None:
-    """Tìm phiếu đã thu về: ``<member>/``, rồi ``_xong/`` (thư mục chung trên Drive), rồi gốc."""
+    """Tìm phiếu đã thu về: ``<sheets>/<member>/`` (mặc định ``data/labels/manual/_xong``),
+    rồi ``<sheets>/_xong/``, rồi thẳng trong ``<sheets>/``."""
     name = f"{to_folder_name(arxiv_id)}.xlsx"
     for path in (sheets_dir / member / name, sheets_dir / "_xong" / name, sheets_dir / name):
         if path.is_file():
@@ -554,10 +556,9 @@ def _cmd_select(args: argparse.Namespace) -> int:
         logger.info("Đã sao lưu assignment cũ -> %s", backup)
     keep: dict[str, list[str]] = defaultdict(list)
     if args.keep_existing:
-        for role in ("main", "spare"):  # ưu tiên bài chính cũ, rồi bài dự phòng cũ
-            for r in old_rows:
-                if r["role"] == role:
-                    keep[r["member"]].append(r["arxiv_id"])
+        for r in old_rows:  # giữ các bài gán tay chính thức cũ (không tính bài chéo)
+            if r["role"] == "main":
+                keep[r["member"]].append(r["arxiv_id"])
 
     ranges = {} if args.no_ranges else load_member_ranges(args.config)
     members = args.members or list(ranges)
@@ -570,7 +571,7 @@ def _cmd_select(args: argparse.Namespace) -> int:
         auto_ids = {x.strip() for x in args.auto_ids.read_text(encoding="utf-8").splitlines() if x.strip()}
         logger.info("Loại %d bài đã chọn gán tự động (%s)", len(auto_ids), args.auto_ids)
     rows = select_papers(
-        args.root, members, per_member=args.per_member, spare=args.spare,
+        args.root, members, per_member=args.per_member,
         cross=args.cross, min_entries=args.min_entries, max_entries=args.max_entries,
         min_candidates=args.min_candidates, scan=args.scan, seed=args.seed,
         ranges=ranges or None, keep=keep, exclude=auto_ids)
@@ -790,7 +791,7 @@ def _cmd_auto_pool(args: argparse.Namespace) -> int:
         w.writerows(summary)
     logger.info("Đã ghi %d ID vào %s (tóm tắt: %s)", len(picked_all), args.out, args.out.with_suffix(".csv"))
     logger.info("Tiếp theo: python -m src.m3_matching.auto_label label --raw-root %s --processed-root %s "
-                "--ids-file %s --out-dir data/labels", args.root, args.root, args.out)
+                "--ids-file %s --one-to-one", args.root, args.root, args.out)
     return 0
 
 
@@ -829,8 +830,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="đọc dải ID cá nhân ở m3_labeling.members (README mục 4)")
     sp.add_argument("--no-ranges", action="store_true",
                     help="bỏ qua dải ID, chọn từ toàn bộ kho (khi đó phải có --members)")
-    sp.add_argument("--per-member", type=int, default=5)
-    sp.add_argument("--spare", type=int, default=2, help="số bài dự phòng mỗi người")
+    sp.add_argument("--per-member", type=int, default=5,
+                    help="số bài gán tay chính thức mỗi người (đề: >= 5)")
     sp.add_argument("--cross", action="store_true",
                     help="(tùy chọn) thêm 1 bài chéo/người để đo đồng thuận bằng lệnh agree")
     sp.add_argument("--min-entries", type=int, default=25)
@@ -873,12 +874,15 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(name, help=help_)
         common(sp)
         sp.add_argument("--assignment", type=Path, default=Path("data/labels/manual/assignment.csv"))
-        sp.add_argument("--sheets", type=Path, default=Path("data/labels/manual/thu_ve"),
-                        help="thư mục phiếu đã thu về: <sheets>/<thành viên>/ hoặc <sheets>/_xong/")
+        sp.add_argument("--sheets", type=Path, default=Path("data/labels/manual/_xong"),
+                        help="thư mục phiếu đã thu về, dạng <sheets>/<thành viên>/<yymm-id>.xlsx "
+                             "(mặc định: data/labels/manual/_xong)")
         if name == "agree":
             sp.add_argument("--out", type=Path, default=Path("data/labels/manual/bat_dong.csv"))
         if name == "import":
-            sp.add_argument("--out-dir", type=Path, default=Path("data/labels"))
+            sp.add_argument("--out-dir", type=Path, default=Path("data/labels/m3_label_result"),
+                            help="thư mục ghi file nhãn tay <yymm-id>.json "
+                                 "(mặc định: data/labels/m3_label_result)")
             sp.add_argument("--allow-partial", action="store_true")
         sp.set_defaults(func=func)
     return p
