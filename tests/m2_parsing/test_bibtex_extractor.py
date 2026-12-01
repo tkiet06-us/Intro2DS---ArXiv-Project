@@ -317,6 +317,27 @@ def test_parse_bib_file_filters_by_cited_keys(tmp_path):
     assert [e["citation_key"] for e in entries] == ["cited1", "cited2"]
 
 
+def test_extract_bibtex_nocite_star_variants_keep_all_entries(tmp_path):
+    """`\\nocite{*}` phải được nhận qua cited_keys (kể cả có space/option/hoa thường)."""
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    (version_dir / "refs.bib").write_text(
+        "@article{cited1, title = {Cited 1}, author = {A. One}, year = {2020}}\n"
+        "@article{uncited, title = {Uncited}, author = {B. Two}, year = {2021}}\n",
+        encoding="utf-8",
+    )
+
+    for nocite in (
+        r"\nocite{*}",
+        r"\nocite{ * }",
+        r"\nocite{*,cited1}",
+        r"\nocite[pre]{*}",
+        r"\NOCITE{*}",
+    ):
+        entries = extract_bibtex(r"\cite{cited1} " + nocite, version_dir)
+        assert [e["citation_key"] for e in entries] == ["cited1", "uncited"], nocite
+
+
 def test_extract_bibtex_fallback_other_tex(tmp_path):
     version_dir = tmp_path / "v1"
     version_dir.mkdir()

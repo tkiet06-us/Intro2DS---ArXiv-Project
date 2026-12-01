@@ -239,8 +239,23 @@ Inline $x^2$ stays.
     assert kinds == ["formula", "figure", "sentence"]  # tabular nằm trong table, không tách riêng
     assert tree["children"][0]["content"] == "\\begin{align}\na &= b \\label{eq:1}\n\\end{align}"
     assert tree["children"][2]["content"] == "Inline $x^2$ stays."
- 
- 
+
+
+def test_rotated_and_long_floats_stay_single_figure_blocks():
+    """PR #22: sidewaysfigure/sidewaystable/longtable phải như figure/table."""
+    tex = r"""\begin{document}
+\begin{sidewaysfigure} Rotated figure. \end{sidewaysfigure}
+\begin{sidewaystable} Wide table. \end{sidewaystable}
+\begin{longtable}{ll} a & b \end{longtable}
+\end{document}"""
+    tree = _build(tex)
+
+    assert [child["kind"] for child in tree["children"]] == ["figure", "figure", "figure"]
+    assert "Rotated figure." in tree["children"][0]["content"]
+    assert "Wide table." in tree["children"][1]["content"]
+    assert "a & b" in tree["children"][2]["content"]
+
+
 # Mục 5.4: danh sách lồng nhau.
 def test_nested_lists():
     tex = r"""\begin{document}

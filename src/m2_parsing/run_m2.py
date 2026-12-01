@@ -287,15 +287,23 @@ def process_paper_m2(
     kinds: Counter[str] = Counter()
     bib_by_version: dict[int, list[dict]] = {}
 
+    # Trích và khử trùng BibTeX theo từng version trước khi dựng cây: cùng một
+    # citation key có thể trỏ tới hai công trình khác nhau ở hai version.
     for version in sorted(texts):
-        text = texts[version]
         try:
-            bib_by_version[version] = bibtex_extractor.extract_bibtex(text, version_map[version])
+            bib_by_version[version] = bibtex_extractor.extract_bibtex(
+                texts[version], version_map[version]
+            )
         except Exception as exc:
             logger.exception("%s v%d: bibtex loi", arxiv_id, version)
             result.stage = result.stage or "bibtex"
             result.reason = result.reason or f"v{version}: {exc}"
             bib_by_version[version] = []
+
+    deduped_bib, version_key_maps = dedup.dedup_bibtex_versions(bib_by_version)
+
+    for version in sorted(texts):
+        text = texts[version]
         try:
             # cleanup_latex đã chuẩn hóa toán; gọi normalize_math thêm chỉ là một lượt quét
             # regex thừa (đã đo: không đổi output).
@@ -312,9 +320,12 @@ def process_paper_m2(
             result.truncated = True
         result.n_versions_done += 1
         result.max_depth = max(result.max_depth, _tree_max_depth(nodes))
+        v_key_map = version_key_maps.get(version)
         for node in nodes:
             element_id = make_element_id(arxiv_id, node.local_id)
-            elements[element_id] = node.content
+            elements[element_id] = (
+                dedup.rewrite_citations(node.content, v_key_map) if v_key_map else node.content
+            )
             kinds[str(node.kind)] += 1
             if node.parent is not None:
                 parent_id = make_element_id(arxiv_id, node.parent)
@@ -331,16 +342,16 @@ def process_paper_m2(
         result.seconds = time.perf_counter() - started
         return result
 
-    all_bib = [entry for version in sorted(bib_by_version) for entry in bib_by_version[version]]
-    result.n_bib_before = len(all_bib)
-    deduped_bib, key_map = dedup.dedup_bibtex(all_bib)
+    result.n_bib_before = sum(len(entries) for entries in bib_by_version.values())
     result.n_bib_after = len(deduped_bib)
 
     payload = {"elements": elements, "hierarchy": hierarchy}
     if degraded:
         output = payload
     else:
-        output = dedup.dedup_fulltext(payload, key_map or None, assume_clean=True)
+        # Citation đã được rewrite theo map riêng của từng version ở trên; truyền thêm
+        # map toàn cục ở đây sẽ ghi đè sai khi cùng key trỏ tới hai bài khác nhau.
+        output = dedup.dedup_fulltext(payload, None, assume_clean=True)
         result.n_duplicate_nodes_merged = max(len(elements) - len(output["elements"]), 0)
     result.nodes_by_kind = dict(kinds)
 

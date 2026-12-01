@@ -47,7 +47,16 @@ HEADING_RANK = {
 REFERENCE_TITLES = {"references", "reference", "bibliography", "literature cited", "references and notes"}
 
 MATH_ENVS = {"equation", "align", "gather", "multline", "flalign", "eqnarray", "displaymath"}
-FLOAT_ENVS = {"figure", "table", "wrapfigure", "wraptable", "tabular"}
+FLOAT_ENVS = {
+    "figure",
+    "table",
+    "wrapfigure",
+    "wraptable",
+    "tabular",
+    "sidewaysfigure",
+    "sidewaystable",
+    "longtable",
+}
 LIST_ENVS = {"itemize", "enumerate", "description"}
 SPECIAL_ENVS = {
     "abstract": "Abstract",

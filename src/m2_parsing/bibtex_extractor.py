@@ -986,7 +986,7 @@ def extract_bibtex(latex: str, version_dir: str | Path | None = None) -> list[di
     vdir = Path(version_dir)
     # 1. Đọc các file .bib
     cited_keys = extract_cited_keys(latex) if latex else None
-    filter_keys = cited_keys if (cited_keys and r"\nocite{*}" not in (latex or "")) else None
+    filter_keys = cited_keys if (cited_keys and "*" not in cited_keys) else None
     for bib_path in _find_bib_files(latex, vdir):
         entries.extend(parse_bib_file(bib_path, filter_keys=filter_keys))
 

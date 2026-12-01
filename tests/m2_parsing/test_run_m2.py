@@ -354,12 +354,85 @@ def test_cleanup_runs_before_dedup(tmp_path, monkeypatch):
     monkeypatch.setattr(
         tree_builder, "build_tree", _spy("tree", tree_builder.build_tree, order)
     )
-    monkeypatch.setattr(dedup, "dedup_bibtex", _spy("dedup_bibtex", dedup.dedup_bibtex, order))
+    monkeypatch.setattr(
+        dedup,
+        "dedup_bibtex_versions",
+        _spy("dedup_bibtex_versions", dedup.dedup_bibtex_versions, order),
+    )
     monkeypatch.setattr(dedup, "dedup_fulltext", _spy("dedup_fulltext", dedup.dedup_fulltext, order))
     run_m2.process_paper_m2(papers / "2310-12345", "2310.12345", _settings(), tmp_path / "out")
     assert order.index("bibtex") < order.index("cleanup")
     assert "normalize" not in order  # cleanup_latex đã chuẩn hóa toán
-    assert order.index("tree") < order.index("dedup_bibtex") < order.index("dedup_fulltext")
+    # Dedup BibTeX chạy trước khi dựng cây; rewrite citation theo từng version nằm trong tree.
+    assert (
+        order.index("dedup_bibtex_versions")
+        < order.index("cleanup")
+        < order.index("tree")
+        < order.index("dedup_fulltext")
+    )
+
+
+@pytest.mark.parametrize("degraded", [False, True])
+def test_process_paper_rewrites_citations_per_version(tmp_path, monkeypatch, degraded):
+    r"""PR #22: cùng key ở hai version nhưng khác bài thì \cite được sửa riêng từng version."""
+    papers = _copy_papers(tmp_path / "raw", ["2310-12345"])
+    paper = papers / "2310-12345"
+    for version in (1, 2):
+        tex_path = paper / f"v{version}" / "main.tex"
+        tex_path.write_text(
+            tex_path.read_text(encoding="utf-8").replace(
+                "We study matching.", r"We study matching \cite{same}."
+            ),
+            encoding="utf-8",
+        )
+
+    def fake_extract_bibtex(_text, version_dir):
+        version = int(Path(version_dir).name.removeprefix("v"))
+        return [
+            {
+                "citation_key": "same",
+                "entry_type": "article",
+                "title": "Work A" if version == 1 else "Work B",
+                "authors": ["Alice"] if version == 1 else ["Bob"],
+                "year": 2020,
+                "doi": f"10.1000/v{version}",
+                "journal": None,
+                "url": None,
+            }
+        ]
+
+    monkeypatch.setattr(bibtex_extractor, "extract_bibtex", fake_extract_bibtex)
+
+    fulltext_maps: list = []
+    original_fulltext = dedup.dedup_fulltext
+
+    def spy_fulltext(payload, citation_key_map=None, **kwargs):
+        fulltext_maps.append(citation_key_map)
+        return original_fulltext(payload, citation_key_map, **kwargs)
+
+    monkeypatch.setattr(dedup, "dedup_fulltext", spy_fulltext)
+
+    settings = _settings(
+        max_tex_bytes=10 if degraded else 1_000_000,
+        max_tex_bytes_skip=10_000_000,
+    )
+    result = run_m2.process_paper_m2(paper, "2310.12345", settings, tmp_path / "out")
+
+    assert result.status == run_m2.STATUS_OK
+    assert result.degraded is degraded
+    assert (result.n_bib_before, result.n_bib_after) == (2, 2)
+    # Không truyền map toàn cục cho dedup_fulltext: citation đã sửa theo từng version.
+    assert fulltext_maps == ([] if degraded else [None])
+
+    folder = tmp_path / "out" / "2310-12345"
+    payload = read_json(folder / "hierarchy.json")
+    assert any(
+        r"\cite{same}" in payload["elements"][eid]
+        and r"\cite{same_2}" not in payload["elements"][eid]
+        for eid in payload["hierarchy"]["1"]
+    )
+    assert any(r"\cite{same_2}" in payload["elements"][eid] for eid in payload["hierarchy"]["2"])
+    assert "same_2" in (folder / "refs.bib").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
