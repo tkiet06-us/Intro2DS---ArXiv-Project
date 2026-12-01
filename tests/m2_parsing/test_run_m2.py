@@ -5,6 +5,7 @@ bài lỗi/rỗng/lớn, thứ tự Cleanup -> Dedup, worker timeout + dựng l�
 """
 
 import logging
+import multiprocessing
 import os
 import shutil
 import time
@@ -48,6 +49,7 @@ def _write_config(tmp_path: Path, m2: dict | None = None, pipeline: dict | None 
 def _args(tmp_path: Path, config: Path, **overrides) -> SimpleNamespace:
     """Dựng Namespace CLI giống ``run_m2.build_parser`` nhưng trỏ vào ``tmp_path``."""
     values = {
+        "workers": None,
         "name": "t",
         "id_start": "2310.00001",
         "id_end": "2402.99999",
@@ -109,6 +111,17 @@ def _crashing_worker(conn, _settings_dict) -> None:
         _paper_dir, arxiv_id, _out_dir = task
         if "die" in arxiv_id or arxiv_id == "2506.00099":
             os._exit(1)
+        conn.send({"arxiv_id": arxiv_id, "status": run_m2.STATUS_OK})
+
+
+def _slow_worker(conn, _settings_dict) -> None:
+    """Worker giả để kiểm tra thứ tự: bài có ``slow`` ngủ lâu hơn bài thường."""
+    while True:
+        task = conn.recv()
+        if task is None:
+            return
+        _paper_dir, arxiv_id, _out_dir = task
+        time.sleep(0.3 if "slow" in arxiv_id else 0.01)
         conn.send({"arxiv_id": arxiv_id, "status": run_m2.STATUS_OK})
 
 
@@ -229,6 +242,7 @@ def test_process_paper_writes_hierarchy_and_bib(tmp_path):
     folder = out / "2310-12345"
     payload = read_json(folder / "hierarchy.json")
     assert payload["elements"] and payload["hierarchy"]
+    assert payload["elements"]["2310-12345#root1"] == "Mock Paper 1"
     assert (folder / "refs.bib").exists()
     assert result.nodes_by_kind["document"] == 2
 
@@ -340,11 +354,85 @@ def test_cleanup_runs_before_dedup(tmp_path, monkeypatch):
     monkeypatch.setattr(
         tree_builder, "build_tree", _spy("tree", tree_builder.build_tree, order)
     )
-    monkeypatch.setattr(dedup, "dedup_bibtex", _spy("dedup_bibtex", dedup.dedup_bibtex, order))
+    monkeypatch.setattr(
+        dedup,
+        "dedup_bibtex_versions",
+        _spy("dedup_bibtex_versions", dedup.dedup_bibtex_versions, order),
+    )
     monkeypatch.setattr(dedup, "dedup_fulltext", _spy("dedup_fulltext", dedup.dedup_fulltext, order))
     run_m2.process_paper_m2(papers / "2310-12345", "2310.12345", _settings(), tmp_path / "out")
     assert order.index("bibtex") < order.index("cleanup")
-    assert order.index("tree") < order.index("dedup_bibtex") < order.index("dedup_fulltext")
+    assert "normalize" not in order  # cleanup_latex đã chuẩn hóa toán
+    # Dedup BibTeX chạy trước khi dựng cây; rewrite citation theo từng version nằm trong tree.
+    assert (
+        order.index("dedup_bibtex_versions")
+        < order.index("cleanup")
+        < order.index("tree")
+        < order.index("dedup_fulltext")
+    )
+
+
+@pytest.mark.parametrize("degraded", [False, True])
+def test_process_paper_rewrites_citations_per_version(tmp_path, monkeypatch, degraded):
+    r"""PR #22: cùng key ở hai version nhưng khác bài thì \cite được sửa riêng từng version."""
+    papers = _copy_papers(tmp_path / "raw", ["2310-12345"])
+    paper = papers / "2310-12345"
+    for version in (1, 2):
+        tex_path = paper / f"v{version}" / "main.tex"
+        tex_path.write_text(
+            tex_path.read_text(encoding="utf-8").replace(
+                "We study matching.", r"We study matching \cite{same}."
+            ),
+            encoding="utf-8",
+        )
+
+    def fake_extract_bibtex(_text, version_dir):
+        version = int(Path(version_dir).name.removeprefix("v"))
+        return [
+            {
+                "citation_key": "same",
+                "entry_type": "article",
+                "title": "Work A" if version == 1 else "Work B",
+                "authors": ["Alice"] if version == 1 else ["Bob"],
+                "year": 2020,
+                "doi": f"10.1000/v{version}",
+                "journal": None,
+                "url": None,
+            }
+        ]
+
+    monkeypatch.setattr(bibtex_extractor, "extract_bibtex", fake_extract_bibtex)
+
+    fulltext_maps: list = []
+    original_fulltext = dedup.dedup_fulltext
+
+    def spy_fulltext(payload, citation_key_map=None, **kwargs):
+        fulltext_maps.append(citation_key_map)
+        return original_fulltext(payload, citation_key_map, **kwargs)
+
+    monkeypatch.setattr(dedup, "dedup_fulltext", spy_fulltext)
+
+    settings = _settings(
+        max_tex_bytes=10 if degraded else 1_000_000,
+        max_tex_bytes_skip=10_000_000,
+    )
+    result = run_m2.process_paper_m2(paper, "2310.12345", settings, tmp_path / "out")
+
+    assert result.status == run_m2.STATUS_OK
+    assert result.degraded is degraded
+    assert (result.n_bib_before, result.n_bib_after) == (2, 2)
+    # Không truyền map toàn cục cho dedup_fulltext: citation đã sửa theo từng version.
+    assert fulltext_maps == ([] if degraded else [None])
+
+    folder = tmp_path / "out" / "2310-12345"
+    payload = read_json(folder / "hierarchy.json")
+    assert any(
+        r"\cite{same}" in payload["elements"][eid]
+        and r"\cite{same_2}" not in payload["elements"][eid]
+        for eid in payload["hierarchy"]["1"]
+    )
+    assert any(r"\cite{same_2}" in payload["elements"][eid] for eid in payload["hierarchy"]["2"])
+    assert "same_2" in (folder / "refs.bib").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -373,10 +461,10 @@ def test_one_failing_paper_does_not_stop_range(tmp_path, monkeypatch, caplog):
     _copy_papers(tmp_path / "raw", NEW_ID_PAPERS)
     real_build_tree = tree_builder.build_tree
 
-    def boom(latex, version=1):
+    def boom(latex, version=1, title=None):
         if "Our method is simple" in latex:
             raise RuntimeError("boom")
-        return real_build_tree(latex, version)
+        return real_build_tree(latex, version, title=title)
 
     monkeypatch.setattr(tree_builder, "build_tree", boom)
     with caplog.at_level(logging.ERROR):
@@ -437,10 +525,10 @@ def test_retry_failed_reprocesses_only_failed_papers(tmp_path, monkeypatch):
     real_build_tree = tree_builder.build_tree
     broken = {"on": True}
 
-    def flaky(latex, version=1):
+    def flaky(latex, version=1, title=None):
         if broken["on"] and "Our method is simple" in latex:
             raise RuntimeError("boom")
-        return real_build_tree(latex, version)
+        return real_build_tree(latex, version, title=title)
 
     monkeypatch.setattr(tree_builder, "build_tree", flaky)
     assert run_m2.run_stage(args) == run_m2.EXIT_OK
@@ -586,6 +674,97 @@ def test_paper_worker_recovers_after_crash(tmp_path):
         worker.close()
 
 
+def test_validate_rejects_non_positive_workers(tmp_path):
+    args = _args(tmp_path, _write_config(tmp_path), workers=0)
+    assert run_m2._validate(args) == "--workers phai > 0"
+
+
+def test_effective_workers_caps_by_cpu_and_no_worker(monkeypatch):
+    monkeypatch.setattr(run_m2.multiprocessing, "cpu_count", lambda: 8)
+    settings = run_m2.M2Settings(use_worker=True, n_workers=4)
+    assert run_m2._effective_workers(settings) == 4
+    assert run_m2._pool_size(settings, 2) == 2  # không spawn thừa worker
+    assert run_m2._effective_workers(settings.model_copy(update={"n_workers": 99})) == 7
+    assert run_m2._effective_workers(settings.model_copy(update={"use_worker": False})) == 0
+
+
+def test_paper_worker_pool_keeps_input_order(tmp_path):
+    settings = run_m2.M2Settings(use_worker=True, n_workers=2)
+    pool = run_m2.PaperWorkerPool(settings, 2, target=_slow_worker)
+    try:
+        pool.submit(0, tmp_path, "2506.00001-slow", tmp_path)
+        pool.submit(1, tmp_path, "2506.00002", tmp_path)
+        slow = pool.collect(0, 10.0)
+        fast = pool.collect(1, 10.0)
+        assert slow == {"arxiv_id": "2506.00001-slow", "status": run_m2.STATUS_OK}
+        assert fast == {"arxiv_id": "2506.00002", "status": run_m2.STATUS_OK}
+    finally:
+        pool.close()
+
+
+def test_process_range_pool_resume_keeps_checkpoint_order(tmp_path, monkeypatch):
+    """Bài resume nằm giữa lô vẫn không làm xáo trộn thứ tự checkpoint/summary."""
+    _copy_papers(tmp_path / "raw", NEW_ID_PAPERS)
+    paths = run_m2.M2Paths.build("t", tmp_path / "raw", tmp_path / "processed", tmp_path / "reports")
+    paths.papers_out.mkdir(parents=True, exist_ok=True)
+    papers = run_m2.list_papers_in_range(paths.papers_in, "2310.00001", "2402.99999")
+    context = run_m2._RangeContext(
+        paths=paths,
+        settings=run_m2.M2Settings(use_worker=True, n_workers=3),
+        id_start="2310.00001",
+        id_end="2402.99999",
+        checkpoint_every=1,
+        profiler=None,
+    )
+    done = {"2401.00001": run_m2._checkpoint_record(
+        "2310.00001", "2402.99999",
+        run_m2.PaperResult(arxiv_id="2401.00001", status=run_m2.STATUS_OK),
+    )}
+    monkeypatch.setattr(
+        run_m2, "PaperWorker", lambda settings, target=None: _FakeWorker(_slow_worker)
+    )
+    results, resumed, interrupted = run_m2._process_range(context, papers, done)
+    assert interrupted is False and resumed == 1
+    assert [result.arxiv_id for result in results] == [arxiv_id for arxiv_id, _ in papers]
+    assert list(run_m2.load_checkpoint(paths.checkpoint, "2310.00001", "2402.99999")) == [
+        arxiv_id for arxiv_id, _ in papers if arxiv_id != "2401.00001"
+    ]
+
+
+class _FakeWorker:
+    """Worker giả nhận task qua pipe và trả ngay, dùng để test thứ tự pool/resume."""
+
+    def __init__(self, target=None):
+        parent_conn, child_conn = multiprocessing.get_context("spawn").Pipe()
+        self._conn = parent_conn
+        self._process = multiprocessing.get_context("spawn").Process(
+            target=target or _slow_worker, args=(child_conn, {})
+        )
+        self._process.start()
+        child_conn.close()
+        self._busy = False
+        self._sent_at = 0.0
+        self._current_id = ""
+        self._pending_failure = None
+
+    def submit(self, paper_dir, arxiv_id, out_dir):
+        self._busy = True
+        self._current_id = arxiv_id
+        self._sent_at = time.monotonic()
+        self._conn.send((str(paper_dir), arxiv_id, str(out_dir)))
+
+    def collect(self, timeout):
+        remaining = max(timeout - (time.monotonic() - self._sent_at), 0.0)
+        payload = self._conn.recv() if self._conn.poll(remaining) else None
+        self._busy = False
+        return payload
+
+    def close(self):
+        self._conn.send(None)
+        self._process.join(timeout=5)
+        self._conn.close()
+
+
 def test_run_stage_with_worker_processes_paper(tmp_path):
     _copy_papers(tmp_path / "raw", ["2310-12345"])
     config = _write_config(tmp_path, m2={"use_worker": True})
@@ -611,7 +790,9 @@ def test_run_stage_worker_crash_recovery_e2e(monkeypatch, tmp_path):
     )
     orig_worker = run_m2.PaperWorker
     monkeypatch.setattr(
-        run_m2, "PaperWorker", lambda settings: orig_worker(settings, target=_crashing_worker)
+        run_m2,
+        "PaperWorker",
+        lambda settings, target=None: orig_worker(settings, target=_crashing_worker),
     )
     assert run_m2.run_stage(args) == run_m2.EXIT_OK
     summary = read_json(args.reports / f"summary_stats_m2_{args.name}.json")
@@ -689,6 +870,12 @@ def test_build_summary_partial_truncated_and_tree_denominator():
 # ---------------------------------------------------------------------------
 # M2Settings.from_config
 # ---------------------------------------------------------------------------
+
+
+def test_m2_settings_from_config_reads_worker_count(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"m2": {"n_workers": 3}}), encoding="utf-8")
+    assert run_m2.M2Settings.from_config(path).n_workers == 3
 
 
 def test_m2_settings_from_missing_config(tmp_path):

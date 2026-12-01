@@ -86,6 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     add("--no_resume", action="store_true", help="Bo checkpoint, chay lai stage dang chay tu dau")
     add("--retry_failed", action="store_true", help="M2: khi resume, thu lai cac bai status failed")
     add("--no_worker", action="store_true", help="M2 xu ly bai ngay trong tien trinh chinh")
+    add("--workers", type=int, default=None, help="M2: so CPU worker song song (mac dinh 4)")
     # Các cờ hay dùng của M1 (hướng dẫn P3-02a) được chuyển tiếp nguyên vẹn xuống run_m1.
     add("--delay", type=float, default=None, help="M1: giay giua 2 request arXiv (>=3)")
     add("--max_disk_gb", type=float, default=None, help="M1: dung khi output vuot nguong (GB)")
@@ -282,6 +283,8 @@ def _m2_argv(args: argparse.Namespace, name: str, limit: int | None) -> list[str
         argv += ["--retry_failed"]
     if args.no_worker:
         argv += ["--no_worker"]
+    if getattr(args, "workers", None) is not None:
+        argv += ["--workers", str(args.workers)]
     return argv
 
 

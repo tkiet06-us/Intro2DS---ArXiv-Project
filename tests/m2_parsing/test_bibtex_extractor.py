@@ -6,6 +6,7 @@ import pytest
 
 from src.m2_parsing.bibtex_extractor import (
     _is_valid_title,
+    _latex_to_text,
     convert_bbl_to_bib,
     extract_bibitems,
     extract_bibtex,
@@ -316,6 +317,27 @@ def test_parse_bib_file_filters_by_cited_keys(tmp_path):
     assert [e["citation_key"] for e in entries] == ["cited1", "cited2"]
 
 
+def test_extract_bibtex_nocite_star_variants_keep_all_entries(tmp_path):
+    """`\\nocite{*}` phải được nhận qua cited_keys (kể cả có space/option/hoa thường)."""
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    (version_dir / "refs.bib").write_text(
+        "@article{cited1, title = {Cited 1}, author = {A. One}, year = {2020}}\n"
+        "@article{uncited, title = {Uncited}, author = {B. Two}, year = {2021}}\n",
+        encoding="utf-8",
+    )
+
+    for nocite in (
+        r"\nocite{*}",
+        r"\nocite{ * }",
+        r"\nocite{*,cited1}",
+        r"\nocite[pre]{*}",
+        r"\NOCITE{*}",
+    ):
+        entries = extract_bibtex(r"\cite{cited1} " + nocite, version_dir)
+        assert [e["citation_key"] for e in entries] == ["cited1", "uncited"], nocite
+
+
 def test_extract_bibtex_fallback_other_tex(tmp_path):
     version_dir = tmp_path / "v1"
     version_dir.mkdir()
@@ -371,6 +393,38 @@ def test_revtex_bibinfo_without_title_not_guessed_from_volume():
     assert entries[0]["title"] is None
     assert entries[0]["journal"] == "Quantum"
     assert entries[0]["year"] == 2018
+
+
+def test_plain_author_year_bibitem_does_not_treat_initials_as_title():
+    latex = (
+        "\\begin{thebibliography}{9}\n"
+        "\\bibitem[{{Abdo} {et~al.}(2010)}]{Abdoetal2010}\n"
+        "{Abdo}, A.~A., {Ackermann}, M., {Ajello}, M., {et~al.} 2010, Science, 327, 1103.\n"
+        "\\bibitem[{{Claussen} {et~al.}(1997)}]{Claussenetal1997}\n"
+        "{Claussen}, M.~J., {Frail}, D.~A., {Goss}, W.~M. 1997, ApJ, 489, 143.\n"
+        "\\end{thebibliography}\n"
+    )
+    entries = extract_bibitems(latex)
+
+    assert entries[0]["title"] is None
+    assert entries[1]["title"] is None
+
+
+def test_text_command_keeps_hyphen():
+    # \text{...} là lệnh định dạng: bócouter phải không chèn thêm khoảng trắng.
+    assert _latex_to_text(r"non-\text{Hermitant}") == "non-Hermitant"
+    assert _latex_to_text(r"\text{non-Hermitant} matrix") == "non-Hermitant matrix"
+    assert _latex_to_text(r"{\text{V}}ariational") == "Variational"
+
+
+def test_bibitem_title_with_text_command_keeps_hyphen():
+    latex = (
+        "\\begin{thebibliography}{9}\n"
+        "\\bibitem{k} A. Author, non-\\text{Hermitant} systems, 2020.\n"
+        "\\end{thebibliography}\n"
+    )
+    entries = extract_bibitems(latex)
+    assert entries[0]["title"] == "non-Hermitant systems"
 
 
 def test_parse_bib_file_filters_case_insensitive(tmp_path):
@@ -491,6 +545,49 @@ def test_extract_bibtex_falls_back_to_bbl_and_converts_to_bib(tmp_path):
     assert out_bib.is_file()
     assert not (vdir / "refs.bib").exists()  # Không ghi bẩn thư mục nguồn raw
     assert bbl_file.is_file()  # file .bbl gốc vẫn được giữ nguyên
+
+
+def test_extract_bibitems_newblock_style_assigns_real_title_and_journal():
+    r"""Mẫu thật kiểu BibTeX/unsrt trong 2411-07265: \newblock tách field, {\em ...} là venue."""
+    bbl = r"""\begin{thebibliography}{10}
+\bibitem{vaswani2017attention}
+A~Vaswani.
+\newblock Attention is all you need.
+\newblock {\em Advances in Neural Information Processing Systems}, 2017.
+
+\bibitem{kim2021viltvisionandlanguagetransformerconvolution}
+Wonjae Kim, Bokyung Son, and Ildoo Kim.
+\newblock Vilt: Vision-and-language transformer without convolution or region supervision, 2021.
+
+\bibitem{vinyals2015show}
+Oriol Vinyals, Alexander Toshev, Samy Bengio, and Dumitru Erhan.
+\newblock Show and tell: A neural image caption generator.
+\newblock In {\em Proceedings of the IEEE conference on computer vision and pattern recognition}, pages 3156--3164, 2015.
+\end{thebibliography}
+"""
+    by_key = {entry["citation_key"]: entry for entry in extract_bibitems(bbl)}
+
+    vaswani = by_key["vaswani2017attention"]
+    assert vaswani["title"] == "Attention is all you need"
+    assert vaswani["authors"] == ["A Vaswani"]
+    assert vaswani["journal"] == "Advances in Neural Information Processing Systems"
+    assert vaswani["year"] == 2017
+
+    kim = by_key["kim2021viltvisionandlanguagetransformerconvolution"]
+    assert kim["title"] == "Vilt: Vision-and-language transformer without convolution or region supervision"
+    assert kim["authors"] == ["Wonjae Kim", "Bokyung Son", "Ildoo Kim"]
+    assert kim["journal"] is None
+    assert kim["year"] == 2021
+
+    vinyals = by_key["vinyals2015show"]
+    assert vinyals["title"] == "Show and tell: A neural image caption generator"
+    assert vinyals["authors"] == [
+        "Oriol Vinyals",
+        "Alexander Toshev",
+        "Samy Bengio",
+        "Dumitru Erhan",
+    ]
+    assert vinyals["journal"] == "Proceedings of the IEEE conference on computer vision and pattern recognition"
 
 
 def test_parse_bbl_supports_amsrefs_and_keeps_unparseable_bbl(tmp_path):

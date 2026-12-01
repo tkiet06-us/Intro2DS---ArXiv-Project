@@ -600,6 +600,8 @@ def _normalize_hierarchy(data: Mapping[str, Any]) -> tuple[dict[str, str], dict[
 def dedup_fulltext(
     data: Mapping[str, Any] | list[str],
     citation_key_map: Mapping[str, str] | None = None,
+    *,
+    assume_clean: bool = False,
 ) -> dict | list[str]:
     """Khử trùng lặp nội dung giữa các version từ ``hierarchy.json``.
 
@@ -619,6 +621,8 @@ def dedup_fulltext(
         data: ``hierarchy.json`` đã đọc, hoặc list văn bản version (API cũ).
         citation_key_map: Tùy chọn map key cũ -> key canonical; nếu có, ``\\cite{}``
             trong content được sửa trước khi so khớp.
+        assume_clean: Nội dung đã qua ``latex_cleanup`` (pipeline M2 nội bộ) thì True để bỏ
+            lượt cleanup lại cho từng element. Mặc định False giữ hành vi API cũ.
 
     Returns:
         ``hierarchy.json`` đã dedup cùng hình dạng đầu vào. Với list đầu vào, trả list
@@ -674,9 +678,9 @@ def dedup_fulltext(
     for _, old_id in sorted(enumerate(elements), key=sort_key):
         content = content_by_old[old_id]
         kind = _infer_kind(old_id, content)
-        # Cleanup chạy TRƯỚC dedup trong pipeline; gọi lại ở đây chỉ để so khớp
-        # (idempotent, không đổi content xuất ra) nên nội dung chưa sạch vẫn gộp đúng.
-        normalized = _normalize_content(cleanup_latex(content))
+        # Pipeline M2 đã cleanup trước khi dựng cây; với output nội bộ chỉ cần chuẩn hóa
+        # khoảng trắng để so khớp. Caller cũ đọc hierarchy.json từ nguồn khác vẫn được cleanup.
+        normalized = _normalize_content(content if assume_clean else cleanup_latex(content))
         # Nút gốc mỗi version phải giữ id riêng; nút rỗng (itemize/item) không đủ
         # thông tin nội dung để kết luận là trùng, nên không dedup theo content.
         identity = None if kind is Kind.DOCUMENT or not normalized else (str(kind), normalized)

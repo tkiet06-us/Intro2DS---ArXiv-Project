@@ -339,3 +339,27 @@ def test_normalize_math_only_modifies_math():
     assert out == "\\centering \\begin{equation} x^2 \\end{equation}\n% A comment\n\\bf Text"
     assert "\\bf" in out
     assert "% A comment" in out
+
+
+def test_cleanup_handles_exposed_tokens_and_is_stable():
+    """Token bị lộ sau lượt đầu ([tbp][tp], toán, định dạng) vẫn phải được dọn sạch."""
+    from src.m2_parsing import latex_cleanup as lc
+
+    src = (
+        "\\centering % c\n\n\n\n$$a$$ \\vspace{1em} \\[b\\] \\( c \\)\n"
+        "\\begin{figure}[htbp]\n\\centering\n\\caption{x}\n\\end{figure}\n"
+        "\\begin{table}[tbp][tp]\n\\centering\n\\caption{y}\n\\end{table}\n"
+        "\\begin{tabular}{l}\n\\toprule\nA \\\\[2pt]\n\\midrule\n\\end{tabular}   \n"
+    )
+    expected = src.replace("\r\n", "\n").replace("\r", "\n")
+    replacer = lc._make_replacer(True)
+    for _ in range(5):
+        nxt = lc._TOKEN_RE.sub(replacer, expected)
+        if nxt == expected:
+            break
+        expected = nxt
+
+    out = cleanup_latex(src)
+    assert out == expected
+    assert "[tbp][tp]" not in out and "[tp]" not in out
+    assert cleanup_latex(out) == out  # lũy đẳng

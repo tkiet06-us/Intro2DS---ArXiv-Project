@@ -918,6 +918,7 @@ python -m src.main --stage m2 --id_start 2506.00788 --id_end 2506.05787 --name k
 | `--limit` | Chỉ chạy N bài đầu (chạy thử / benchmark) |
 | `--no_resume` | Bỏ checkpoint, chạy lại stage đang chạy từ đầu |
 | `--no_worker` | M2 xử lý bài ngay trong tiến trình chính (bỏ timeout) |
+| `--workers N` | Số worker CPU song song của M2 (mặc định `4`, tối đa `cpu_count - 1`) |
 
 > 📌 Ví dụ trên là một dải ID cá nhân. Khi chạy thật: **crawl (M1)** mỗi người chạy dải của mình rồi gom lên Drive; **parse (M2)** chạy **tập trung** trên bộ 25.000 bài đã gom.
 

@@ -41,8 +41,10 @@ m2:
   max_nodes: 200000
   # Số dòng tối đa trong danh sách `failures` của summary (tổng vẫn ở n_failed).
   failures_max: 100
-  # Chạy mỗi bài trong tiến trình worker riêng để ngắt được bài treo (đặt false chỉ khi test).
+  # Chạy bài trong tiến trình worker riêng để ngắt được bài treo (đặt false chỉ khi test).
   use_worker: true
+  # Số worker CPU chạy song song; bị chặn bởi cpu_count()-1 để nhường CPU cho hệ điều hành.
+  n_workers: 4
   # Chu kỳ lấy mẫu RAM/đĩa của Profiler (giây) và số mẫu RAM giữa hai lần đo đĩa.
   profiler_interval_s: 0.5
   profiler_disk_every: 10
