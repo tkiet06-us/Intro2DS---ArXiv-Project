@@ -23,7 +23,16 @@ Cách chạy (từ thư mục gốc repo)::
 
     # Sinh file nhãn auto cho các bài trong danh sách
     python -m src.m3_matching.auto_label label --raw-root data/raw/papers_kiet \\
-        --ids-file data/labels/auto_ids.txt --out-dir data/labels
+        --ids-file data/labels/auto_ids.txt --one-to-one   # ghi vào data/labels/m3_label_result
+
+    # Ước lượng recall theo chiều ngược (chưa cần nhãn tay): xuất ứng viên KHÔNG được gán để soát
+    python -m src.m3_matching.auto_label audit --raw-root data/raw/papers_all \\
+        --processed-root data/raw/papers_all --ids-file data/labels/auto_ids.txt --papers 20
+
+Quy định (giải đáp của giảng viên 28/11/2026): nhãn tự động phải do một thuật toán ĐỊNH SẴN
+sinh ra (regex, độ giống chuỗi), không dùng mô hình matching mà nhóm huấn luyện; chỉ cặp khớp
+(``matched``) là nhãn, ``unresolved`` không phải nhãn; bài đã gán tay không được gán tự động.
+Luật phải được chốt TRƯỚC khi sinh nhãn và không được chỉnh theo kết quả trên tập Test.
 
 Tham khảo: Levenshtein (Levenshtein, 1966) và token_set_ratio/partial_ratio của thư viện
 rapidfuzz (https://github.com/rapidfuzz/RapidFuzz).
@@ -63,11 +72,18 @@ AUTHOR_MODES = ("none", "first", "any")
 #: Soát tay 40 cặp khớp mờ nhất (0,90 <= lev < 0,95) trên mục KHÔNG ghi ID: 2 cặp sai (bài
 #: cùng chuỗi, ví dụ "One-/Two-dimensional Ising model"), tức ~0,06% số khớp. Luật lev < 0,85
 #: sinh lỗi thật (ví dụ "Qwen2 Technical Report" -> "GPT-4 Technical Report"), nên không dùng.
-#: Sửa ở đây khi khảo sát lại trên nhãn tay (lệnh ``evaluate --gold-labels``).
-DEFAULT_RULE_NAMES: tuple[str, ...] = (
+#: 29/11/2026: thêm điều kiện KHỚP HAI CHIỀU (``mutual``) cho luật 3: ứng viên cũng phải giống
+#: mục này nhất trong cả bài (argmax theo cột). Trên 400 bài của danh sách auto (nhãn bạc 3.816
+#: mục có đáp án): lỗi của luật 3 giảm từ 13 (7 sai ứng viên + 6 gán khi không có đáp án) xuống
+#: 4, precision 0,996 -> 0,999, recall 0,831 -> 0,822. Hạ ngưỡng xuống 0,80 chỉ thêm ~0,8%
+#: recall nên giữ 0,90.
+#: Sửa ở đây khi khảo sát lại trên nhãn tay (lệnh ``evaluate --gold-labels``), KHÔNG dùng bài Test.
+#: CHỐT CỨNG cho giai đoạn gán nhãn: lệnh ``label`` CHỈ chạy chuỗi này (không có ``--rules``), để
+#: mọi nhãn auto sinh ra bởi đúng một bộ luật cố định. ``evaluate``/``audit`` vẫn đo được luật khác.
+RULES_NAME: tuple[str, ...] = (
     ARXIV_RULE,
     "title_lev_compact>=1.00|any",
-    "title_lev>=0.90|m0.05|any",
+    "title_lev>=0.90|m0.05|any|mutual",
 )
 #: Mục tiêu precision khi chọn luật: nhãn auto vào train như nhãn thật (trọng số w_auto), nên
 #: nhãn sai gây hại hơn nhãn thiếu (thiếu chỉ thành ``unresolved``, bị mask khi train).
@@ -187,7 +203,9 @@ class Rule:
     ``best >= threshold``, ``best - nhì >= margin`` (tránh hai ứng viên gần như nhau), tác giả
     thỏa ``author`` (``first``: trùng họ tác giả đầu; ``any``: chung ít nhất một họ; thiếu tác
     giả thì KHÔNG đạt), chênh năm ``<= max_year_diff`` (thiếu năm thì bỏ qua ràng buộc này) và
-    tiêu đề ngắn hơn của cặp dài ít nhất ``min_title_len`` ký tự.
+    tiêu đề ngắn hơn của cặp dài ít nhất ``min_title_len`` ký tự. ``mutual`` bắt thêm điều
+    kiện theo CỘT: trong cả bài, mục này phải là mục duy nhất giống ứng viên đó nhất (khớp hai
+    chiều), để không gán ứng viên cho một mục khi còn mục khác giống nó hơn.
     """
 
     kind: str = "title"
@@ -197,6 +215,7 @@ class Rule:
     author: str = "none"
     max_year_diff: int | None = None
     min_title_len: int = 0
+    mutual: bool = False
 
     @property
     def name(self) -> str:
@@ -211,6 +230,8 @@ class Rule:
             parts.append(f"y{self.max_year_diff}")
         if self.min_title_len:
             parts.append(f"len{self.min_title_len}")
+        if self.mutual:
+            parts.append("mutual")
         return "|".join(parts)
 
     @classmethod
@@ -226,6 +247,8 @@ class Rule:
         for opt in opts:
             if opt in AUTHOR_MODES:
                 kwargs["author"] = opt
+            elif opt == "mutual":  # kiểm tra trước "m<x>" (margin) vì cùng bắt đầu bằng "m"
+                kwargs["mutual"] = True
             elif opt.startswith("len"):
                 kwargs["min_title_len"] = int(opt[3:])
             elif opt.startswith("m"):
@@ -266,12 +289,17 @@ class Rule:
             diff = scores.year_diff[i, j]
             if not np.isnan(diff) and diff > self.max_year_diff:
                 return None
+        if self.mutual:
+            col = np.nan_to_num(scores.metric(self.metric)[:, j], nan=-1.0)
+            top = np.flatnonzero(col >= col.max() - 1e-9)
+            if top.size != 1 or int(top[0]) != i:  # có mục khác giống bằng hoặc hơn: không đoán
+                return None
         return j, float(best)
 
 
 def default_rules() -> list[Rule]:
     """Chuỗi luật mặc định (thứ tự = ưu tiên)."""
-    return [Rule.from_name(n) for n in DEFAULT_RULE_NAMES]
+    return [Rule.from_name(n) for n in RULES_NAME]
 
 
 # =============================================================================
@@ -455,11 +483,12 @@ def rule_grid() -> list[Rule]:
             for author in ("none", "first", "any"):
                 for year in (None, 1):
                     for margin in (0.0, 0.05):
-                        # partial_ratio = 1 cho mọi tiêu đề là chuỗi con: bắt buộc độ dài tối thiểu.
-                        min_len = 20 if metric == "partial" else 0
-                        rules.append(Rule(metric=metric, threshold=t, margin=margin,
-                                          author=author, max_year_diff=year,
-                                          min_title_len=min_len))
+                        for mutual in (False, True):
+                            # partial_ratio = 1 cho mọi tiêu đề là chuỗi con: cần độ dài tối thiểu.
+                            min_len = 20 if metric == "partial" else 0
+                            rules.append(Rule(metric=metric, threshold=t, margin=margin,
+                                              author=author, max_year_diff=year,
+                                              min_title_len=min_len, mutual=mutual))
     return rules
 
 
@@ -480,12 +509,30 @@ def _read_ids(path: Path | None) -> set[str] | None:
     return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
 
 
+def _paper_dirs(raw_root: Path, ids: set[str] | None) -> list[Path]:
+    """Thư mục các bài cần xử lý.
+
+    Có danh sách ID thì mở thẳng ``<raw_root>/<yymm-id>`` của từng ID (không duyệt cả kho: trên
+    kho ~23.000 bài, duyệt hết rất chậm); không có thì duyệt mọi bài như ``iter_paper_dirs``.
+    """
+    if ids is None:
+        return iter_paper_dirs(raw_root)
+    dirs = []
+    for aid in sorted(ids):
+        d = raw_root / to_folder_name(aid)
+        if (d / "references.json").is_file():
+            dirs.append(d)
+        else:
+            logger.warning("%s: không có thư mục hoặc references.json trong %s", aid, raw_root)
+    return dirs
+
+
 def load_scored(
     raw_root: Path, processed_root: Path | None, ids: set[str] | None, limit: int | None
 ) -> list[tuple[PaperRecord, PaperScores]]:
     """Đọc và tính điểm cho các bài; bỏ bài không có mục BibTeX hoặc pool rỗng."""
     out = []
-    dirs = iter_paper_dirs(raw_root, ids)
+    dirs = _paper_dirs(raw_root, ids)
     for k, d in enumerate(dirs[:limit] if limit else dirs, start=1):
         paper = load_paper(d, processed_root)
         if paper.entries and paper.candidates:
@@ -547,25 +594,105 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 
 
 def _cmd_label(args: argparse.Namespace) -> int:
-    rules = [Rule.from_name(n) for n in args.rules] if args.rules else default_rules()
+    # Luật đã chốt ở giai đoạn gán nhãn: luôn dùng RULES_NAME, không nhận luật từ CLI.
+    rules = default_rules()
+    logger.info("Chuỗi luật cố định (RULES_NAME): %s", " -> ".join(r.name for r in rules))
     ids = _read_ids(args.ids_file)
     n_written = 0
-    for d in iter_paper_dirs(args.raw_root, ids):
+    dirs = _paper_dirs(args.raw_root, ids)
+    for k, d in enumerate(dirs, start=1):
+        if k % 200 == 0:
+            logger.info("đã xử lý %d/%d bài", k, len(dirs))
         paper = load_paper(d, args.processed_root)
         if not paper.entries:
             logger.warning("%s: không có mục BibTeX, bỏ qua", paper.arxiv_id)
             continue
+        out = args.out_dir / f"{to_folder_name(paper.arxiv_id)}.json"
+        if out.is_file() and json.loads(out.read_text(encoding="utf-8")).get("label_source") == "manual":
+            # Bài gán tay không được đưa qua gán tự động
+            logger.warning("%s: đã có nhãn tay, không ghi đè", paper.arxiv_id)
+            continue
         doc = label_paper(paper, rules, args.one_to_one)
-        write_json(args.out_dir / f"{to_folder_name(paper.arxiv_id)}.json", doc)
+        write_json(out, doc)
         n_written += 1
     logger.info("Đã ghi %d file nhãn auto vào %s", n_written, args.out_dir)
+    return 0
+
+
+def _cmd_audit(args: argparse.Namespace) -> int:
+    """Ước lượng recall theo CHIỀU NGƯỢC khi chưa có nhãn tay (chỉ đo, không sinh nhãn).
+
+    Mỗi ứng viên lấy từ danh sách tham khảo của chính bài nên về nguyên tắc phải ứng với một
+    mục BibTeX. Ứng viên KHÔNG được chuỗi luật gán cho mục nào là chỗ có thể bị sót. Lệnh lấy
+    ngẫu nhiên ``--papers`` bài, mỗi bài tối đa ``--per-paper`` ứng viên bị sót, ghi CSV kèm mục
+    giống nhất để người soát điền cột ``nguyen_nhan``:
+    ``luat_bo_sot`` (mục có trong refs.bib nhưng luật không bắt) | ``m2_thieu_entry`` (M2 không
+    trích ra mục) | ``entry_loi`` (mục có nhưng thiếu/hỏng tiêu đề, tác giả) | ``s2_nham`` (bài
+    không thật sự trích ứng viên này) | ``khac``.
+    """
+    import random
+
+    rules = [Rule.from_name(n) for n in args.rules] if args.rules else default_rules()
+    ids = _read_ids(args.ids_file)
+    dirs = _paper_dirs(args.raw_root, ids)
+    random.Random(args.seed).shuffle(dirs)
+    rows, n_cand, n_miss = [], 0, 0
+    hints: dict[str, int] = {}
+    n_papers = 0
+    for d in dirs:
+        if n_papers >= args.papers:
+            break
+        paper = load_paper(d, args.processed_root)
+        if not paper.entries or not paper.candidates:
+            continue
+        n_papers += 1
+        sc = score_paper(paper.entries, paper.candidates)
+        got = {cid for cid, _ in predict_paper(sc, rules, args.one_to_one) if cid}
+        missed = [j for j, cid in enumerate(sc.candidate_ids) if cid not in got]
+        n_cand += len(sc.candidate_ids)
+        n_miss += len(missed)
+        random.Random(f"{args.seed}-{paper.arxiv_id}").shuffle(missed)
+        for j in missed[: args.per_paper]:
+            cand = paper.candidates[j]
+            col = sc.lev[:, j]
+            i = None if np.all(np.isnan(col)) else int(np.nanargmax(col))
+            best = float(col[i]) if i is not None else float("nan")
+            if not _title(cand.ref_title):
+                hint = "ung_vien_khong_tieu_de"
+            elif i is None:
+                hint = "khong_muc_nao_co_tieu_de"
+            elif best >= 0.9:
+                hint = "muc_giong_bi_luat_chan"
+            elif best >= 0.5:
+                hint = "muc_hoi_giong"
+            else:
+                hint = "khong_co_muc_giong"
+            hints[hint] = hints.get(hint, 0) + 1
+            e = paper.entries[i] if i is not None else None
+            rows.append({
+                "arxiv_id": paper.arxiv_id, "ung_vien": cand.ref_arxiv_id,
+                "ung_vien_title": cand.ref_title or "", "ung_vien_authors": "; ".join(cand.ref_authors),
+                "ung_vien_date": cand.ref_submission_date or "",
+                "muc_gan_nhat": e.citation_key if e else "", "muc_title": (e.title or "") if e else "",
+                "muc_authors": "; ".join(e.authors) if e else "", "lev": "" if i is None else f"{best:.2f}",
+                "goi_y": hint, "nguyen_nhan": "", "ghi_chu": "",
+            })
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    with args.out.open("w", encoding="utf-8-sig", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=list(rows[0]) if rows else ["arxiv_id"])
+        w.writeheader()
+        w.writerows(rows)
+    logger.info("%d bài, %d ứng viên, %d không được gán (%.1f%%)", n_papers, n_cand, n_miss,
+                100 * n_miss / n_cand if n_cand else 0.0)
+    logger.info("Gợi ý (tự động, theo mục giống nhất) trên %d dòng đã ghi: %s", len(rows), hints)
+    logger.info("Đã ghi %s: điền cột nguyen_nhan cho từng dòng rồi đếm tỉ lệ.", args.out)
     return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Gán nhãn tự động và khảo sát luật (M3).")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("evaluate", "label"):
+    for name in ("evaluate", "label", "audit"):
         p = sub.add_parser(name)
         p.add_argument("--raw-root", type=Path, required=True, help="thư mục bài của M1")
         p.add_argument("--processed-root", type=Path, default=None,
@@ -578,17 +705,23 @@ def build_parser() -> argparse.ArgumentParser:
                     help="thư mục nhãn tay; bỏ trống thì dùng nhãn bạc")
     ev.add_argument("--limit", type=int, default=None, help="chỉ đọc N bài đầu")
     ev.add_argument("--out", type=Path, default=Path("reports/auto_label_rules.csv"))
+    au = sub.choices["audit"]
+    au.add_argument("--papers", type=int, default=20, help="số bài lấy ngẫu nhiên để soát")
+    au.add_argument("--per-paper", type=int, default=10, help="tối đa số ứng viên bị sót mỗi bài")
+    au.add_argument("--seed", type=int, default=42)
+    au.add_argument("--rules", nargs="*", default=None, help="mặc định = chuỗi luật mặc định")
+    au.add_argument("--out", type=Path, default=Path("reports/auto_label_audit.csv"))
     lb = sub.choices["label"]
-    lb.add_argument("--out-dir", type=Path, default=Path("data/labels"))
-    lb.add_argument("--rules", nargs="*", default=None,
-                    help=f"tên luật theo thứ tự ưu tiên; mặc định {list(DEFAULT_RULE_NAMES)}")
+    lb.add_argument("--out-dir", type=Path, default=Path("data/labels/m3_label_result"),
+                    help="thư mục ghi file nhãn auto <yymm-id>.json, chung với nhãn tay "
+                         "(mặc định: data/labels/m3_label_result)")
     return ap
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    return _cmd_evaluate(args) if args.cmd == "evaluate" else _cmd_label(args)
+    return {"evaluate": _cmd_evaluate, "label": _cmd_label, "audit": _cmd_audit}[args.cmd](args)
 
 
 if __name__ == "__main__":

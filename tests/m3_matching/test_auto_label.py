@@ -61,7 +61,7 @@ def test_extract_arxiv_ids_keeps_arxiv_doi():
 @pytest.mark.parametrize("name", [
     "arxiv_in_url", "title_lev>=1.00", "title_lev>=0.90|m0.05|any",
     "title_lev_compact>=1.00|any", "title_token_set>=0.95|m0.05|first|y1",
-    "title_partial>=0.95|any|len20",
+    "title_partial>=0.95|any|len20", "title_lev>=0.90|m0.05|any|mutual",
 ])
 def test_rule_name_roundtrip(name):
     assert A.Rule.from_name(name).name == name
@@ -268,3 +268,48 @@ def test_cli_evaluate_writes_report(tmp_path):
     assert A.main(["evaluate", "--raw-root", str(tmp_path / "raw"), "--out", str(out)]) == 0
     header = out.read_text(encoding="utf-8").splitlines()[0]
     assert header.startswith("rule,n_gold,n_answerable,fired,correct")
+
+
+# =============================================================== khớp hai chiều + audit
+def test_mutual_parsed_before_margin():
+    rule = A.Rule.from_name("title_lev>=0.85|m0.05|mutual")
+    assert rule.mutual and rule.margin == pytest.approx(0.05)
+
+
+def test_mutual_rejects_candidate_that_fits_another_entry_better():
+    # Ứng viên "Two-dimensional..." giống mục y hơn mục x: theo hàng, x vẫn chọn nó (0,9x),
+    # nhưng theo cột, mục giống nó nhất là y, nên luật hai chiều không gán cho x.
+    pool = [cand("2001.00002", "Two-dimensional Ising model with multispin interactions")]
+    entries = [entry("x", title="One-dimensional Ising model with multispin interactions"),
+               entry("y", title="Two-dimensional Ising model with multispin interactions")]
+    sc = scores(entries, pool)
+    assert A.Rule.from_name("title_lev>=0.90|any").apply(sc, 0) is not None
+    assert A.Rule.from_name("title_lev>=0.90|any|mutual").apply(sc, 0) is None
+    assert A.Rule.from_name("title_lev>=0.90|any|mutual").apply(sc, 1)[0] == 0
+
+
+def test_mutual_rejects_ties_on_column():
+    # Hai mục giống hệt nhau (mục trùng): không biết gán cho mục nào nên không đoán.
+    entries = [entry("a", title="Attention is all you need"),
+               entry("b", title="Attention is all you need")]
+    sc = scores(entries)
+    rule = A.Rule.from_name("title_lev>=0.90|any|mutual")
+    assert rule.apply(sc, 0) is None and rule.apply(sc, 1) is None
+
+
+def test_default_rules_use_mutual_title_rule():
+    assert A.RULES_NAME[-1].endswith("|mutual")
+
+
+def test_cli_audit_writes_missed_candidates(tmp_path):
+    d = make_paper_dir(tmp_path / "raw")
+    refs = json.loads((d / "references.json").read_text(encoding="utf-8"))
+    refs["1810-04805"] = {"ref_title": "BERT: Pre-training of Deep Bidirectional Transformers",
+                          "ref_authors": ["Jacob Devlin"], "ref_submission_date": "2018-10-11",
+                          "ref_s2_id": None}
+    (d / "references.json").write_text(json.dumps(refs), encoding="utf-8")
+    out = tmp_path / "audit.csv"
+    assert A.main(["audit", "--raw-root", str(tmp_path / "raw"), "--out", str(out)]) == 0
+    lines = out.read_text(encoding="utf-8-sig").splitlines()
+    assert lines[0].startswith("arxiv_id,ung_vien,")
+    assert len(lines) == 2 and "1810.04805" in lines[1]  # BERT không có mục nào: bị sót
