@@ -76,6 +76,59 @@ def _normalize_title(value: object) -> str | None:
     return re.sub(r"[^\w]+", " ", title, flags=re.UNICODE).strip() or None
 
 
+_GENERIC_REFERENCE_TITLES = frozenset({"arxiv", "arxiv preprint", "preprint", "arxivorg"})
+_GENERIC_REFERENCE_TITLE_RE = re.compile(r"^(?:arxiv )?(?:org )?\d{4} \d{4,5}$|^arxiv \d")
+_POLLUTED_FIELD_RE = re.compile(r"``|''|\bhttps?://|\bdoi\s*:|10\.\d{4,9}/", re.IGNORECASE)
+
+
+def _dedup_title(value: object) -> str | None:
+    """Không dùng nhãn xuất bản chung làm bằng chứng hai entry là cùng công trình."""
+    title = _normalize_title(value)
+    if not title:
+        return None
+    if title in _GENERIC_REFERENCE_TITLES or _GENERIC_REFERENCE_TITLE_RE.match(title):
+        return None
+    return title
+
+
+def _is_generic_reference_text(value: object) -> bool:
+    """True với nhãn venue chung như ``arXiv preprint`` hoặc title rỗng."""
+    title = _normalize_title(value)
+    if not title:
+        return True
+    return title in _GENERIC_REFERENCE_TITLES or bool(_GENERIC_REFERENCE_TITLE_RE.match(title))
+
+
+def _title_quality(value: object) -> int:
+    """Điểm chất lượng title: title thật > có nội dung > nhãn generic."""
+    text = _as_text(value)
+    if not text:
+        return 0
+    normalized = _normalize_title(text) or ""
+    if _is_generic_reference_text(text):
+        return 1
+    # Title dính dấu nháy/URL/DOI hoặc quá dài thường là title + venue bị trộn;
+    # đừng để nó thắng title sạch chỉ vì dài hơn.
+    if _POLLUTED_FIELD_RE.search(text):
+        return 2
+    if len(normalized) > 300:
+        return 5
+    return 10 + min(len(normalized), 400)
+
+
+def _journal_quality(value: object) -> int:
+    """Điểm chất lượng journal: venue thật > ``arXiv preprint`` > rỗng."""
+    text = _as_text(value)
+    if not text:
+        return 0
+    normalized = _normalize_title(text) or ""
+    if normalized in _GENERIC_REFERENCE_TITLES:
+        return 1
+    if _POLLUTED_FIELD_RE.search(text):
+        return 2
+    return 10 + min(len(normalized), 300)
+
+
 def _author_key(name: str) -> str:
     """Lấy khóa so khớp tác giả: họ nếu có dạng ``Họ, Tên``, ngược lại token cuối."""
     cleaned = unicodedata.normalize("NFKC", name).casefold()
@@ -101,11 +154,9 @@ def _normalize_entry(entry: Mapping[str, object], index: int) -> dict:
     if raw_authors is None:
         normalized["authors"] = []
     elif isinstance(raw_authors, str):
-        normalized["authors"] = [raw_authors.strip()] if raw_authors.strip() else []
+        normalized["authors"] = _clean_authors([raw_authors])
     else:
-        normalized["authors"] = [
-            author for value in raw_authors if (author := _as_text(value)) is not None
-        ]
+        normalized["authors"] = _clean_authors(raw_authors)
 
     raw_year = normalized["year"]
     try:
@@ -195,10 +246,35 @@ def _author_sig(name: str) -> tuple[str, str]:
     return surname.strip(), first
 
 
+def _pick_quality(current: object, incoming: object, score) -> object:
+    """Chọn giá trị có điểm chất lượng cao hơn; hòa thì giữ bản hiện tại."""
+    return incoming if score(incoming) > score(current) else current
+
+
+def _clean_authors(authors: Iterable[object]) -> list[str]:
+    """Bỏ tác giả rác (title/venue dính vào) và dedupe theo họ + chữ đầu."""
+    cleaned: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for value in authors:
+        name = _as_text(value)
+        if not name:
+            continue
+        if re.search(r"(?:``|''|https?://|10\.\d{4,9}/)", name):
+            continue
+        if len(name) > 120:
+            continue
+        signature = _author_sig(name)
+        if not signature[0] or signature in seen:
+            continue
+        seen.add(signature)
+        cleaned.append(name)
+    return cleaned
+
+
 def _merge_entry(target: dict, incoming: Mapping[str, object]) -> None:
     """Field Union: điền chỗ thiếu và chọn giá trị đầy đủ hơn cho ``target``."""
-    target["title"] = _merge_text(target.get("title"), incoming.get("title"))
-    target["journal"] = _merge_text(target.get("journal"), incoming.get("journal"))
+    target["title"] = _pick_quality(target.get("title"), incoming.get("title"), _title_quality)
+    target["journal"] = _pick_quality(target.get("journal"), incoming.get("journal"), _journal_quality)
     target["url"] = _merge_text(target.get("url"), incoming.get("url"))
     target["doi"] = target.get("doi") or incoming.get("doi")
     if target.get("year") is None:
@@ -209,14 +285,9 @@ def _merge_entry(target: dict, incoming: Mapping[str, object]) -> None:
     if current_type == "misc" and incoming_type != "misc":
         target["entry_type"] = incoming.get("entry_type")
 
-    authors = target.get("authors") or []
-    seen = {_author_sig(author) for author in authors}
-    for author in incoming.get("authors") or []:
-        signature = _author_sig(author)
-        if signature not in seen:
-            authors.append(author)
-            seen.add(signature)
-    target["authors"] = authors
+    target["authors"] = _clean_authors(
+        list(target.get("authors") or []) + list(incoming.get("authors") or [])
+    )
 
 
 def _unused_key(base: str, used_keys: Iterable[str]) -> str:
@@ -266,7 +337,7 @@ def dedup_bibtex(entries: list[dict]) -> tuple[list[dict], dict]:
             else:
                 doi_index[doi] = index
 
-        title = _normalize_title(entry.get("title"))
+        title = _dedup_title(entry.get("title"))
         if title:
             for other_index in title_buckets[title]:
                 if _compatible(entry, normalized[other_index]):
@@ -373,7 +444,7 @@ def dedup_bibtex_versions(
             else:
                 doi_index[doi] = index
 
-        title = _normalize_title(entry.get("title"))
+        title = _dedup_title(entry.get("title"))
         if title:
             for other_index in title_buckets[title]:
                 if _compatible(entry, normalized[other_index]):
