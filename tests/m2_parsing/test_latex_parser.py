@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from src.m2_parsing.latex_parser import find_main_tex, resolve_includes
+from src.m2_parsing.latex_parser import extract_title, find_main_tex, resolve_includes
 
 PREAMBLE = "\\documentclass{article}\n\\begin{document}\n"
 
@@ -56,6 +56,20 @@ def test_single_file_without_includes_is_unchanged(tmp_path):
     text = PREAMBLE + "Just text.\n\\end{document}\n"
     main = _write(tmp_path, "main.tex", text)
     assert resolve_includes(main).strip() == text.strip()
+
+
+def test_resolve_includes_reuses_find_main_text_cache(tmp_path):
+    _write(tmp_path, "part.tex", "\\section{Part}\nBody.\n")
+    main = _write(
+        tmp_path,
+        "main.tex",
+        PREAMBLE + "\\input{part}\n% stripped comment\n\\end{document}\n",
+    )
+    cache: dict[Path, str] = {}
+    selected = find_main_tex(tmp_path, text_cache=cache)
+
+    assert cache  # find_main_tex đã điền cache
+    assert resolve_includes(selected, text_cache=cache) == resolve_includes(main)
 
 
 def test_input_is_inlined_in_place(tmp_path):
@@ -240,4 +254,44 @@ def test_resolve_includes_nested_directory_relative_input(tmp_path):
     assert "Chapter 1 start" in out
     assert "NESTED_SUB_PART_CONTENT" in out
     assert "Chapter 1 end" in out
+
+
+def test_find_main_prefers_main_over_longer_supplement(tmp_path):
+    _write(
+        tmp_path,
+        "main.tex",
+        "\\documentclass{article}\n\\title{Main Paper}\n\\begin{document}\n\\bibliography{refs}\n\\end{document}\n",
+    )
+    _write(
+        tmp_path,
+        "supplement.tex",
+        "\\documentclass{article}\n\\title{Supplemental Material}\n\\begin{document}\n"
+        + "x" * 5000
+        + "\n\\bibliography{refs}\n\\end{document}\n",
+    )
+    assert Path(find_main_tex(str(tmp_path), title_hint="Main Paper")).name == "main.tex"
+
+
+def test_find_main_uses_title_hint_to_disambiguate(tmp_path):
+    _write(
+        tmp_path,
+        "draft_a.tex",
+        "\\documentclass{article}\n\\title{Wrong Paper}\n\\begin{document}\n\\end{document}\n",
+    )
+    _write(
+        tmp_path,
+        "document_b.tex",
+        "\\documentclass{article}\n\\title{The Right Paper}\n\\begin{document}\n\\end{document}\n",
+    )
+    main = find_main_tex(str(tmp_path), title_hint="The Right Paper")
+    assert Path(main).name == "document_b.tex"
+
+
+def test_extract_title_reads_optional_short_title_and_nested_braces(tmp_path):
+    path = _write(
+        tmp_path,
+        "main.tex",
+        "\\documentclass{article}\n\\title[Short]{A $\\alpha$ {Nested} Title}\n\\begin{document}\n\\end{document}\n",
+    )
+    assert extract_title(Path(path).read_text(encoding="utf-8")) == r"A $\alpha$ {Nested} Title"
 

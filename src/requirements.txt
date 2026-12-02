@@ -2,6 +2,7 @@
 arxiv>=2.1.0
 sickle>=0.7.0          # OAI-PMH
 requests>=2.31.0
+feedparser>=6.0.0       # discovery.py: parse Atom của arXiv API
 psutil>=5.9.0          # Profiler RAM/Disk
 
 # --- Data / Schema ---

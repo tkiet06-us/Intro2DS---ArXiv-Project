@@ -31,6 +31,17 @@ _BIB_HINT = re.compile(
 )
 # \input{a}, \include{a}, \subfile{a} hoặc dạng không ngoặc "\input a.tex".
 _INCLUDE = re.compile(r"\\(?:input|include|subfile)(?![A-Za-z])\s*(?:\{([^{}]+)\}|([^\s{}\\]+))")
+_TITLE = re.compile(r"\\title(?![A-Za-z])\s*(?:\[[^\]]*\])?\s*\{")
+
+# Gợi ý từ tên file: ưu tiên bài chính, phạt supplement/appendix/ản phụ.
+_MAIN_STEMS = frozenset({"main", "0_main", "paper", "manuscript", "article", "ms"})
+_MAIN_PREFIXES = ("main", "paper", "manuscript", "article", "ms_")
+_AUX_STEMS = frozenset(
+    {"supplement", "supplementary", "supp", "supporting", "appendix", "appendices", "si", "sm", "aux", "backup", "old", "draft"}
+)  # fmt: skip
+_AUX_PREFIXES = ("supplement", "supp_", "supp-", "supporting", "appendix", "appendices", "backup_", "old_", "draft_")
+
+_NOT_WORD = re.compile(r"[^a-z0-9]+")
 
 
 def strip_comments(text: str) -> str:
@@ -58,6 +69,21 @@ def _read(path: Path) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+def _read_cached(path: Path, cache: dict[Path, str] | None) -> str:
+    """Đọc + strip comment một lần cho mỗi file trong một version.
+
+    ``find_main_tex`` đã quét mọi ``.tex`` để chọn root; ``resolve_includes`` sau đó cần lại
+    chính nội dung đó. Cache theo đường dẫn đã resolve để không đọc/strip file root lần hai.
+    """
+    key = path.resolve()
+    if cache is not None and key in cache:
+        return cache[key]
+    text = strip_comments(_read(path))
+    if cache is not None:
+        cache[key] = text
+    return text
+
+
 def _locate(base: Path, name: str, current_dir: Path | None = None) -> Path | None:
     """Tìm file được include, thử có/không đuôi ``.tex``, tính từ thư mục ``base``
     hoặc fallback sang ``current_dir`` (nơi chứa file cha đang gọi include).
@@ -83,14 +109,90 @@ def _locate(base: Path, name: str, current_dir: Path | None = None) -> Path | No
     return None
 
 
-def find_main_tex(src_dir: str | Path) -> Path:
+def _read_braced_arg(text: str, start: int) -> tuple[str, int]:
+    """Đọc đối số ``{...}`` có lồng nhau; ``start`` là vị trí ngay sau ``{``."""
+    depth, i = 1, start
+    while i < len(text):
+        char = text[i]
+        if char == "\\":
+            i += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i], i + 1
+        i += 1
+    return text[start:], len(text)
+
+
+def _title_from_stripped(text: str) -> str | None:
+    """Lấy title từ chuỗi đã strip comment (dùng lại text đã đọc khi chọn root)."""
+    for match in _TITLE.finditer(text):
+        inner, _ = _read_braced_arg(text, match.end())
+        title = " ".join(inner.split())
+        if title:
+            return title
+    return None
+
+
+def extract_title(latex: str) -> str | None:
+    """Lấy nội dung lệnh ``\\title[short]{long}`` đầu tiên trong LaTeX (kể cả preamble)."""
+    return _title_from_stripped(strip_comments(latex))
+
+
+def _plain_title(value: str | None) -> str:
+    """Rút gọn title về dạng so sánh được: không lệnh TeX, không ngoặc, lower-case."""
+    if not value:
+        return ""
+    text = re.sub(r"\\[A-Za-z@]+\*?(?:\[[^\]]*\])?", " ", value)
+    text = text.replace("{", " ").replace("}", " ").replace("~", " ")
+    return " ".join(_NOT_WORD.sub(" ", text).split()).casefold()
+
+
+def _title_matches(candidate: str | None, hint: str | None) -> bool:
+    """So khớp tương đối giữa title trong file và title từ metadata."""
+    if not hint:
+        return True
+    left, right = _plain_title(candidate), _plain_title(hint)
+    if not left:
+        return False
+    if left == right or left in right or right in left:
+        return True
+    left_words, right_words = set(left.split()), set(right.split())
+    if not left_words or not right_words:
+        return False
+    return len(left_words & right_words) / min(len(left_words), len(right_words)) >= 0.6
+
+
+def _file_role_score(path: Path) -> int:
+    """0 = file bài chính, 1 = trung tính, 2 = supplement/appendix/ản phụ."""
+    stem = path.stem.casefold()
+    if stem in _AUX_STEMS or stem.startswith(_AUX_PREFIXES):
+        return 2
+    if stem in _MAIN_STEMS or stem.startswith(_MAIN_PREFIXES):
+        return 0
+    return 1
+
+
+def find_main_tex(
+    src_dir: str | Path,
+    title_hint: str | None = None,
+    text_cache: dict[Path, str] | None = None,
+) -> Path:
     """Chọn file gốc biên dịch trong thư mục nguồn của một version.
 
-    Ưu tiên: có ``\\begin{document}`` > không bị file nào khác include > ở nông hơn >
-    dài hơn.
+    Ưu tiên: có ``\\begin{document}`` > title khớp metadata (nếu có) > tên file bài
+    chính (không phải supplement/appendix) > không bị include > có bibliography >
+    ở nông hơn > dài hơn. Tiêu chí "dài hơn" chỉ là phương án cuối cùng.
 
     Args:
         src_dir: Thư mục chứa các ``.tex`` đã giải nén của một version.
+        title_hint: Title từ metadata; dùng để phân biệt main/supplement khi cả hai
+            đều có ``\\documentclass``.
+        text_cache: Dict nhận nội dung đã strip comment; dùng chung với ``resolve_includes``
+            để không đọc lại file root.
 
     Returns:
         File gốc.
@@ -101,10 +203,9 @@ def find_main_tex(src_dir: str | Path) -> Path:
     root = Path(src_dir)
     texts: dict[Path, str] = {}
     all_texts: dict[Path, str] = {}
-    texts: dict[Path, str] = {}
     for path in sorted(root.rglob("*.tex")):
         resolved = path.resolve()
-        text = strip_comments(_read(path))
+        text = _read_cached(path, text_cache)
         all_texts[resolved] = text
         if _DOCUMENTCLASS.search(text):
             texts[resolved] = text
@@ -121,8 +222,10 @@ def find_main_tex(src_dir: str | Path) -> Path:
         path, text = item
         return (
             not _BEGIN_DOCUMENT.search(text),  # False (có document) xếp trước
-            not bool(_BIB_HINT.search(text)),  # False (chứa dấu hiệu bibliography) xếp trước
+            not _title_matches(_title_from_stripped(text), title_hint),  # khớp metadata xếp trước
+            _file_role_score(path),  # main hơn supplement
             path.stem in included,
+            not bool(_BIB_HINT.search(text)),  # False (chứa bibliography) xếp trước
             len(path.relative_to(root.resolve()).parts),
             -len(text),
         )
@@ -131,7 +234,12 @@ def find_main_tex(src_dir: str | Path) -> Path:
 
 
 def _expand(
-    path: Path, base: Path, stack: frozenset[Path], depth: int, max_depth: int | None
+    path: Path,
+    base: Path,
+    stack: frozenset[Path],
+    depth: int,
+    max_depth: int | None,
+    text_cache: dict[Path, str] | None = None,
 ) -> str:
     """Gộp đệ quy một file, chặn include vòng bằng tập ``stack`` các file đang mở.
 
@@ -145,7 +253,7 @@ def _expand(
     Returns:
         Nội dung file với mọi include hợp lệ đã được thay bằng nội dung file con.
     """
-    text = strip_comments(_read(path))
+    text = _read_cached(path, text_cache)
 
     def replace(match: re.Match) -> str:
         name = match.group(1) or match.group(2)
@@ -161,18 +269,24 @@ def _expand(
                 "%s: vượt độ sâu include tối đa %d, bỏ qua %s", path.name, max_depth, name
             )
             return " "
-        return "\n" + _expand(target, base, stack | {target}, depth + 1, max_depth) + "\n"
+        return "\n" + _expand(target, base, stack | {target}, depth + 1, max_depth, text_cache) + "\n"
 
     return _INCLUDE.sub(replace, text)
 
 
-def resolve_includes(main_tex: str | Path, max_depth: int | None = None) -> str:
+def resolve_includes(
+    main_tex: str | Path,
+    max_depth: int | None = None,
+    text_cache: dict[Path, str] | None = None,
+) -> str:
     """Gộp ``\\input`` / ``\\include`` bắt đầu từ một file ``.tex`` cụ thể.
 
     Args:
         main_tex: Đường dẫn file gốc (thường là file chứa ``\\documentclass``).
         max_depth: Trần độ sâu lồng nhau của ``\\input``/``\\include`` (file gốc là 0);
             ``None`` là không giới hạn (giữ hành vi cũ).
+        text_cache: Nội dung đã strip comment từ ``find_main_tex``; nếu có thì dùng lại
+            thay vì đọc file gốc lần nữa.
 
     Returns:
         Chuỗi LaTeX đã gộp.
@@ -183,26 +297,30 @@ def resolve_includes(main_tex: str | Path, max_depth: int | None = None) -> str:
     path = Path(main_tex).resolve()
     if not path.is_file():
         raise FileNotFoundError(f"không tìm thấy file LaTeX: {main_tex}")
-    return _expand(path, path.parent, frozenset({path}), 0, max_depth)
+    return _expand(path, path.parent, frozenset({path}), 0, max_depth, text_cache)
 
 
-def resolve_paper(src_dir: str | Path, max_depth: int | None = None) -> str:
+def resolve_paper(
+    src_dir: str | Path, max_depth: int | None = None, title_hint: str | None = None
+) -> str:
     """Gộp toàn bộ nguồn LaTeX của một version thành một chuỗi duy nhất.
 
     Args:
         src_dir: Thư mục version, ví dụ ``data/2310-12345/v1``. Thư mục rỗng
             (bài PDF-only) là "record rỗng" hợp lệ.
         max_depth: Trần độ sâu lồng nhau của ``\\input``/``\\include``; ``None`` là không giới hạn.
+        title_hint: Title từ metadata, giúp ``find_main_tex`` chọn đúng file gốc.
 
     Returns:
         Chuỗi LaTeX đã gộp; chuỗi rỗng nếu version không có TeX.
     """
+    text_cache: dict[Path, str] = {}
     try:
-        main = find_main_tex(src_dir)
+        main = find_main_tex(src_dir, title_hint=title_hint, text_cache=text_cache)
     except FileNotFoundError:
         # Bài PDF-only là record rỗng hợp lệ (README mục 12, ghi chú 5).
         return ""
-    return resolve_includes(main, max_depth=max_depth)
+    return resolve_includes(main, max_depth=max_depth, text_cache=text_cache)
 
 
-__all__ = ["find_main_tex", "resolve_includes", "resolve_paper", "strip_comments"]
+__all__ = ["extract_title", "find_main_tex", "resolve_includes", "resolve_paper", "strip_comments"]

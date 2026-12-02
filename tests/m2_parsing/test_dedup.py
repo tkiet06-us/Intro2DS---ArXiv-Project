@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from src.m2_parsing.dedup import dedup_bibtex, dedup_fulltext, rewrite_citations
+from src.m2_parsing.dedup import (
+    dedup_bibtex,
+    dedup_bibtex_versions,
+    dedup_fulltext,
+    rewrite_citations,
+)
 
 MOCK_DATA = Path(__file__).resolve().parents[1] / "mock_data"
 
@@ -123,6 +128,44 @@ def test_dedup_bibtex_does_not_mutate_input():
 
 def test_dedup_bibtex_empty_input():
     assert dedup_bibtex([]) == ([], {})
+
+
+# ---------------------------------------------------------------------------
+# Dedup BibTeX theo từng version (PR #22)
+# ---------------------------------------------------------------------------
+
+
+def test_dedup_bibtex_versions_uses_separate_maps():
+    """Cùng một key ở hai version nhưng khác bài thì mỗi version map khác nhau."""
+    by_version = {
+        1: [_entry(citation_key="same", title="Work A", authors=["Alice"], doi="10.1/a")],
+        2: [_entry(citation_key="same", title="Work B", authors=["Bob"], doi="10.1/b")],
+    }
+
+    entries, version_maps = dedup_bibtex_versions(by_version)
+
+    assert [entry["citation_key"] for entry in entries] == ["same", "same_2"]
+    # Version 1 giữ key gốc nên không cần map; version 2 đổi sang canonical mới.
+    assert version_maps == {1: {}, 2: {"same": "same_2"}}
+
+
+def test_dedup_bibtex_versions_drops_ambiguous_key_within_version():
+    """Một key trỏ tới hai bài trong cùng version thì không rewrite bừa."""
+    by_version = {
+        1: [
+            _entry(citation_key="same", title="Work A", authors=["Alice"]),
+            _entry(citation_key="same", title="Work B", authors=["Bob"]),
+        ]
+    }
+
+    entries, version_maps = dedup_bibtex_versions(by_version)
+
+    assert [entry["citation_key"] for entry in entries] == ["same", "same_2"]
+    assert version_maps == {1: {}}
+
+
+def test_dedup_bibtex_versions_empty_input():
+    assert dedup_bibtex_versions({}) == ([], {})
 
 
 # ---------------------------------------------------------------------------
@@ -293,6 +336,27 @@ def test_dedup_fulltext_compares_content_after_cleanup():
         "1": {"pub#fig1": "pub#root1"},
         "2": {"pub#fig1": "pub#root2"},
     }
+
+
+def test_dedup_fulltext_assume_clean_skips_cleanup():
+    """Pipeline nội bộ đã cleanup: assume_clean=True so khớp đúng content đã sạch."""
+    data = _two_version_hierarchy()
+    dirty = "Shared\\vspace{1em} sentence."
+    clean = "Shared sentence."
+    data["elements"]["pub#v1-s1"] = dirty
+    data["elements"]["pub#v2-s1"] = clean
+
+    default = dedup_fulltext(data)
+    assumed = dedup_fulltext(data, assume_clean=True)
+
+    # Mặc định cleanup để so khớp nên gộp hai bản thành một.
+    assert set(default["elements"]) == {
+        "pub#root1", "pub#h1", "pub#s1", "pub#s2", "pub#root2", "pub#s2-2"
+    }
+    # assume_clean=True bỏ cleanup: hai chuỗi khác nhau thì không gộp.
+    assert "pub#s1-2" in assumed["elements"]
+    assert assumed["elements"]["pub#s1"] == dirty
+    assert assumed["elements"]["pub#s1-2"] == clean
 
 
 def test_dedup_fulltext_falls_back_to_text_list():

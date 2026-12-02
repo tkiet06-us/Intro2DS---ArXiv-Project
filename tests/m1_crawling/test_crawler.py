@@ -21,14 +21,22 @@ from pathlib import Path
 import pytest
 import requests
 
-from src.m1_crawling import crawler
-from src.m1_crawling.crawler import (
-    CrawlAbortedError,
-    CrawlBlockedError,
-    FetchError,
-    PoliteFetcher,
-    extract_tex_sources,
-)
+from src.m1_crawling.crawl import cli as crawl_cli
+from src.m1_crawling.crawl import crawler as crawler
+from src.m1_crawling.crawl import log as crawl_log
+from src.m1_crawling.crawl import loop as crawl_loop
+from src.m1_crawling.crawl import metadata as metadata
+from src.m1_crawling.crawl import settings as crawl_settings
+from src.m1_crawling.crawl import download_version as crawl_version
+from src.m1_crawling.crawl import n_versions as versions
+from src.m1_crawling.crawl.settings import CrawlAbortedError
+from src.m1_crawling.extract import stream as extract_stream
+from src.m1_crawling.extract import writer as version_writer
+from src.m1_crawling.extract.extractor import extract_tex_sources
+from src.m1_crawling.fetch import models as fetch_types
+from src.m1_crawling.fetch.downloader import PoliteFetcher
+from src.m1_crawling.fetch.models import CrawlBlockedError, FetchError
+from tests.m1_crawling.helpers import patch_attr
 
 TEX = (
     b"\\documentclass{article}\n\\begin{document}\n\\begin{figure}\n"
@@ -164,26 +172,26 @@ def test_case_insensitive_duplicates_are_skipped():
 
 
 def test_oversized_kept_file_is_skipped(monkeypatch):
-    monkeypatch.setattr(crawler, "MAX_KEPT_FILE_BYTES", 10)
+    patch_attr(monkeypatch, "MAX_KEPT_FILE_BYTES", 10)
     result = extract_tex_sources(make_tar_gz({"main.tex": TEX, "small.tex": b"tiny"}))
     assert list(result.files) == ["small.tex"]
     assert result.skipped == ["main.tex"]
 
 
 def test_decompression_bomb_is_refused(monkeypatch):
-    monkeypatch.setattr(crawler, "MAX_UNCOMPRESSED_BYTES", 1000)
+    patch_attr(monkeypatch, "MAX_UNCOMPRESSED_BYTES", 1000)
     result = extract_tex_sources(make_tar_gz({"big.tex": b"x" * 5000}))
     assert result.status == "empty" and result.reason == "too_large"
     assert extract_tex_sources(gzip.compress(b"\\" * 5000)).reason == "too_large"
 
 
 def test_write_version_is_atomic_and_empty_version_creates_folder(tmp_path: Path):
-    crawler.write_version(tmp_path, 1, {"main.tex": b"a", "sec/x.tex": b"b"})
+    version_writer.write_version(tmp_path, 1, {"main.tex": b"a", "sec/x.tex": b"b"})
     assert (tmp_path / "v1" / "sec" / "x.tex").read_bytes() == b"b"
-    crawler.write_version(tmp_path, 2, {})
+    version_writer.write_version(tmp_path, 2, {})
     assert (tmp_path / "v2").is_dir() and not any((tmp_path / "v2").iterdir())
     assert not list(tmp_path.glob(".v*.tmp"))
-    crawler.write_version(tmp_path, 1, {"only.tex": b"c"})  # ghi đè sạch, không lẫn file cũ
+    version_writer.write_version(tmp_path, 1, {"only.tex": b"c"})  # ghi đè sạch, không lẫn file cũ
     assert sorted(p.name for p in (tmp_path / "v1").iterdir()) == ["only.tex"]
 
 
@@ -258,9 +266,9 @@ def test_delay_below_three_seconds_is_refused():
 def test_user_agent_is_set_and_url_uses_export_domain():
     fetcher, session, _ = make_fetcher(lambda url, n: FakeResponse(body=b"x"))
     assert session.headers["User-Agent"] == "UA-test (contact: a@b.c)"
-    assert crawler.SRC_URL.startswith("https://export.arxiv.org/src/")
-    assert "//arxiv.org" not in crawler.SRC_URL
-    fetcher.get(crawler.SRC_URL.format(arxiv_id="hep-th/9901001", version=2))
+    assert crawl_settings.SRC_URL.startswith("https://export.arxiv.org/src/")
+    assert "//arxiv.org" not in crawl_settings.SRC_URL
+    fetcher.get(crawl_settings.SRC_URL.format(arxiv_id="hep-th/9901001", version=2))
     assert session.calls == ["https://export.arxiv.org/src/hep-th/9901001v2"]
 
 
@@ -328,7 +336,7 @@ def test_unexpected_status_is_not_retried():
 
 
 def test_oversized_download_is_refused(monkeypatch):
-    monkeypatch.setattr(crawler, "MAX_DOWNLOAD_BYTES", 10)
+    patch_attr(monkeypatch, "MAX_DOWNLOAD_BYTES", 10)
     fetcher, _, _ = make_fetcher(lambda url, n: FakeResponse(body=b"x" * 100))
     with pytest.raises(FetchError):
         fetcher.get("https://export.arxiv.org/src/2506.00788v1")
@@ -378,7 +386,7 @@ def good_script(url, n):
 
 def run_crawl(tmp_path, script=good_script, papers=None, **kwargs):
     fetcher, session, clock = make_fetcher(script)
-    summary = crawler.run(papers or discovery_rows(), tmp_path, fetcher, **kwargs)
+    summary = crawl_loop.run(papers or discovery_rows(), tmp_path, fetcher, **kwargs)
     return summary, session, clock
 
 
@@ -424,7 +432,7 @@ def test_metadata_json_follows_paper_schema(tmp_path: Path):
 
 def test_metadata_falls_back_to_latest_version_date_when_unpatched():
     row = {**discovery_rows()[0], "version_dates": {"v1": "2025-06-01T12:00:00Z"}}
-    assert crawler.build_metadata(row)["revised_dates"] == ["2025-06-09"]
+    assert metadata.build_metadata(row)["revised_dates"] == ["2025-06-09"]
 
 
 def test_can_skip_metadata(tmp_path: Path):
@@ -448,7 +456,7 @@ def test_resume_after_crash_continues_where_it_stopped(tmp_path: Path):
 
     fetcher, _, _ = make_fetcher(crashing)
     with pytest.raises(KeyboardInterrupt):
-        crawler.run(discovery_rows(), tmp_path, fetcher)
+        crawl_loop.run(discovery_rows(), tmp_path, fetcher)
     assert len(read_log(tmp_path)) == 2
     summary, session, _ = run_crawl(tmp_path)
     assert len(session.calls) == 2  # chỉ tải 2 version còn lại
@@ -497,7 +505,7 @@ def test_blocked_run_stops_and_logs_without_hammering(tmp_path: Path):
 
     fetcher, session, _ = make_fetcher(script)
     with pytest.raises(CrawlBlockedError):
-        crawler.run(discovery_rows(), tmp_path, fetcher)
+        crawl_loop.run(discovery_rows(), tmp_path, fetcher)
     assert len(session.calls) == 2  # dừng ngay, không thử các version còn lại
     assert read_log(tmp_path)[-1]["status"] == "blocked"
     # Chạy lại: version bị chặn là non-terminal nên sẽ được thử lại, version xong thì bỏ qua.
@@ -508,7 +516,7 @@ def test_blocked_run_stops_and_logs_without_hammering(tmp_path: Path):
 def test_too_many_consecutive_errors_aborts(tmp_path: Path):
     fetcher, session, _ = make_fetcher(lambda url, n: FakeResponse(status=500))
     with pytest.raises(CrawlAbortedError):
-        crawler.run(discovery_rows(), tmp_path, fetcher, max_consecutive_errors=2)
+        crawl_loop.run(discovery_rows(), tmp_path, fetcher, max_consecutive_errors=2)
     assert len(session.calls) == 8  # 2 version x (1 + 3 lần thử lại)
 
 
@@ -518,15 +526,15 @@ def test_select_papers_filters_id_range_and_sorts(tmp_path: Path):
     path.write_text(
         "\n".join(json.dumps(r) for r in reversed(rows)) + "\n{broken", encoding="utf-8"
     )
-    picked = crawler.select_papers(path, "2506.00788", "2506.00789")
+    picked = metadata.select_papers(path, "2506.00788", "2506.00789")
     assert [r["arxiv_id"] for r in picked] == ["2506.00788", "2506.00789"]
-    assert len(crawler.select_papers(path, "0000.00000", "9999.99999", limit=1)) == 1
+    assert len(metadata.select_papers(path, "0000.00000", "9999.99999", limit=1)) == 1
 
 
 def test_cli_rejects_small_delay_and_missing_discovery(tmp_path: Path, capsys):
     base = ["--id_start", "2506.00788", "--id_end", "2506.00789", "--contact", "a@b.c"]
-    assert crawler.main([*base, "--delay", "1", "--discovery", str(tmp_path / "x.jsonl")]) == 2
-    assert crawler.main([*base, "--discovery", str(tmp_path / "x.jsonl")]) == 2
+    assert crawl_cli.main([*base, "--delay", "1", "--discovery", str(tmp_path / "x.jsonl")]) == 2
+    assert crawl_cli.main([*base, "--discovery", str(tmp_path / "x.jsonl")]) == 2
     assert "discovery" in capsys.readouterr().err
 
 
@@ -544,7 +552,7 @@ def test_cli_end_to_end_with_fake_network(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(PoliteFetcher, "__init__", patched_init)
     out = tmp_path / "papers"
-    code = crawler.main(
+    code = crawl_cli.main(
         ["--id-start", "2506.00788", "--id-end", "2506.00789", "--contact", "a@b.c",
          "--discovery", str(discovery), "--out", str(out)]
     )  # fmt: skip
@@ -606,7 +614,7 @@ def test_real_requests_handles_content_encoding_and_all_source_types():
 
 def test_metadata_still_written_when_schema_module_is_unavailable(tmp_path: Path, monkeypatch):
     monkeypatch.setitem(sys.modules, "src.schemas", None)  # import src.schemas -> ImportError
-    monkeypatch.setattr(crawler, "_schema_warned", False)
+    patch_attr(monkeypatch, "_schema_warned", False)
     run_crawl(tmp_path, papers=discovery_rows()[:1])
     meta = json.loads((tmp_path / "2506-00788" / "metadata.json").read_text(encoding="utf-8"))
     assert meta["submission_date"] == "2025-06-01" and meta["authors"] == ["Nguyen, A", "B C"]
@@ -616,7 +624,7 @@ def test_metadata_is_written_before_any_download(tmp_path: Path):
     """Bị chặn (403) ngay request đầu tiên vẫn phải có metadata.json của bài đang xử lý."""
     fetcher, _, _ = make_fetcher(lambda url, n: FakeResponse(status=403))
     with pytest.raises(CrawlBlockedError):
-        crawler.run(discovery_rows(), tmp_path, fetcher)
+        crawl_loop.run(discovery_rows(), tmp_path, fetcher)
     assert (tmp_path / "2506-00788" / "metadata.json").exists()
 
 
@@ -665,7 +673,7 @@ def test_crawl_range_resume_false_downloads_again(tmp_path: Path):
 
 
 def test_crawl_range_errors(tmp_path: Path, monkeypatch):
-    monkeypatch.delenv(crawler.CONTACT_ENV, raising=False)
+    monkeypatch.delenv(crawl_settings.CONTACT_ENV, raising=False)
     discovery = write_discovery(tmp_path)
     with pytest.raises(FileNotFoundError):
         crawler.crawl_range("2506.00788", "2506.00789", tmp_path, discovery_path=tmp_path / "no")
@@ -676,7 +684,7 @@ def test_crawl_range_errors(tmp_path: Path, monkeypatch):
 
 
 def test_contact_can_come_from_environment(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv(crawler.CONTACT_ENV, "env@mail.test")
+    monkeypatch.setenv(crawl_settings.CONTACT_ENV, "env@mail.test")
     assert crawler._require_contact(None) == "env@mail.test"
     assert crawler._require_contact("explicit@mail.test") == "explicit@mail.test"
 
@@ -707,7 +715,7 @@ def test_crawl_paper_accepts_row_and_rejects_unknown_or_malformed_ids(tmp_path: 
 
 
 def test_cli_requires_contact(tmp_path: Path, monkeypatch, capsys):
-    monkeypatch.delenv(crawler.CONTACT_ENV, raising=False)
+    monkeypatch.delenv(crawl_settings.CONTACT_ENV, raising=False)
     base = [
         "--id_start",
         "2506.00788",
@@ -716,7 +724,7 @@ def test_cli_requires_contact(tmp_path: Path, monkeypatch, capsys):
         "--discovery",
         str(write_discovery(tmp_path)),
     ]
-    assert crawler.main(base) == 2
+    assert crawl_cli.main(base) == 2
     assert "contact" in capsys.readouterr().err
 
 # ---------------------------------------------------------------- (7) Sửa đổi theo review PR
@@ -740,7 +748,7 @@ def one_version_row():
 # ---- #1: html_response / corrupt_archive được thử lại, rồi mới chốt empty
 def test_html_response_is_retried_then_finalised_after_max_soft_retries(tmp_path: Path):
     v1 = tmp_path / "2506-00789" / "v1"
-    for attempt in range(1, crawler.MAX_SOFT_RETRIES):
+    for attempt in range(1, crawl_settings.MAX_SOFT_RETRIES):
         summary, session, _ = run_crawl(tmp_path, script=html_script, papers=one_version_row())
         assert len(session.calls) == 1
         assert summary["by_status"] == {"error": 1} and summary["exit_code"] == 1
@@ -782,7 +790,7 @@ def test_soft_error_counter_survives_an_unrelated_network_error(tmp_path: Path):
 
 
 def test_download_too_large_is_a_terminal_empty_record(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(crawler, "MAX_DOWNLOAD_BYTES", 10)
+    patch_attr(monkeypatch, "MAX_DOWNLOAD_BYTES", 10)
     script = lambda url, n: FakeResponse(body=b"x" * 100)  # noqa: E731
     summary, session, _ = run_crawl(tmp_path, script=script, papers=one_version_row())
     assert len(session.calls) == 1  # không thử lại
@@ -794,9 +802,9 @@ def test_download_too_large_is_a_terminal_empty_record(tmp_path: Path, monkeypat
 
 
 def test_too_large_error_is_a_fetch_error(monkeypatch):
-    monkeypatch.setattr(crawler, "MAX_DOWNLOAD_BYTES", 10)
+    patch_attr(monkeypatch, "MAX_DOWNLOAD_BYTES", 10)
     fetcher, _, _ = make_fetcher(lambda url, n: FakeResponse(body=b"x" * 100))
-    with pytest.raises(crawler.TooLargeError) as info:
+    with pytest.raises(fetch_types.TooLargeError) as info:
         fetcher.get("https://export.arxiv.org/src/2506.00788v1")
     assert isinstance(info.value, FetchError) and info.value.downloaded == 100
 
@@ -845,21 +853,21 @@ def test_real_server_truncated_body_is_retried_then_gives_up():
 
 # ---- #2: lỗi bất ngờ ở một version không giết cả pipeline
 def test_write_version_failure_is_logged_and_run_continues(tmp_path: Path, monkeypatch):
-    real = crawler.write_version
+    real = version_writer.write_version
 
     def flaky_write(folder, version, files):
         if folder.name == "2506-00788" and version == 1:
             raise OSError("disk full")
         return real(folder, version, files)
 
-    monkeypatch.setattr(crawler, "write_version", flaky_write)
+    patch_attr(monkeypatch, "write_version", flaky_write)
     summary, session, _ = run_crawl(tmp_path)
     assert len(session.calls) == 4  # vẫn đi tiếp qua các version và bài còn lại
     assert summary["by_status"] == {"ok": 2, "empty": 1, "error": 1} and summary["exit_code"] == 1
     bad = next(r for r in read_log(tmp_path) if r["status"] == "error")
     assert bad["reason"].startswith("OSError") and "disk full" in bad["reason"]
     assert not (tmp_path / "2506-00788" / "v1").exists()
-    monkeypatch.setattr(crawler, "write_version", real)  # lần chạy sau tự hồi phục
+    patch_attr(monkeypatch, "write_version", real)  # lần chạy sau tự hồi phục
     _, session2, _ = run_crawl(tmp_path)
     assert [c.rsplit("/", 1)[-1] for c in session2.calls] == ["2506.00788v1"]
 
@@ -867,30 +875,31 @@ def test_write_version_failure_is_logged_and_run_continues(tmp_path: Path, monke
 def test_extract_failure_is_logged_with_exception_type_and_run_continues(
     tmp_path: Path, monkeypatch
 ):
-    real = crawler.extract_tex_sources
+    # Pipeline nay trích xuất từ file trong spool (extract_from_path) thay vì từ bytes trong RAM.
+    real = extract_stream.extract_from_path
     calls = []
 
-    def flaky_extract(data):
+    def flaky_extract(path, dest_tmp):
         calls.append(1)
         if len(calls) == 1:
             raise MemoryError("giai nen qua lon")
-        return real(data)
+        return real(path, dest_tmp)
 
-    monkeypatch.setattr(crawler, "extract_tex_sources", flaky_extract)
+    patch_attr(monkeypatch, "extract_from_path", flaky_extract)
     summary, session, _ = run_crawl(tmp_path)
     assert len(session.calls) == 4 and summary["by_status"]["error"] == 1
     assert read_log(tmp_path)[0]["reason"].startswith("MemoryError")
 
 
 def test_run_safety_net_catches_a_crash_of_crawl_version_itself(tmp_path: Path, monkeypatch):
-    real = crawler.crawl_version
+    real = crawl_version.crawl_version
 
     def exploding(fetcher, row, version, folder, log_path, **kwargs):
         if row["arxiv_id"] == "2506.00788" and version == 1:
             raise RuntimeError("boom")
         return real(fetcher, row, version, folder, log_path, **kwargs)
 
-    monkeypatch.setattr(crawler, "crawl_version", exploding)
+    patch_attr(monkeypatch, "crawl_version", exploding)
     summary, session, _ = run_crawl(tmp_path)
     assert len(session.calls) == 3 and summary["by_status"]["error"] == 1
     assert read_log(tmp_path)[0]["reason"] == "RuntimeError: boom"
@@ -900,14 +909,14 @@ def test_run_safety_net_catches_a_crash_of_crawl_version_itself(tmp_path: Path, 
 @pytest.mark.parametrize("bad", [None, 0, -1, "abc", True])
 def test_n_versions_invalid_values_raise(bad):
     with pytest.raises(ValueError, match="n_versions"):
-        crawler._n_versions({"arxiv_id": "2506.00001", "n_versions": bad})
+        metadata.row_n_versions({"arxiv_id": "2506.00001", "n_versions": bad})
 
 
 def test_n_versions_missing_key_raises_and_valid_values_pass():
     with pytest.raises(ValueError, match="2506.00001"):
-        crawler._n_versions({"arxiv_id": "2506.00001"})
-    assert crawler._n_versions({"arxiv_id": "x", "n_versions": 4}) == 4
-    assert crawler._n_versions({"arxiv_id": "x", "n_versions": "3"}) == 3
+        metadata.row_n_versions({"arxiv_id": "2506.00001"})
+    assert metadata.row_n_versions({"arxiv_id": "x", "n_versions": 4}) == 4
+    assert metadata.row_n_versions({"arxiv_id": "x", "n_versions": "3"}) == 3
 
 
 def test_run_refuses_before_any_request_when_n_versions_is_missing(tmp_path: Path):
@@ -915,7 +924,7 @@ def test_run_refuses_before_any_request_when_n_versions_is_missing(tmp_path: Pat
     del rows[0]["n_versions"]
     fetcher, session, _ = make_fetcher(good_script)
     with pytest.raises(ValueError, match="2506.00788"):
-        crawler.run(rows, tmp_path, fetcher, api_fallback=False)
+        crawl_loop.run(rows, tmp_path, fetcher, api_fallback=False)
     assert session.calls == [] and list(tmp_path.iterdir()) == []  # chưa tải, chưa tạo gì
 
 
@@ -944,13 +953,13 @@ def test_api_that_does_not_know_the_paper_still_raises(tmp_path: Path):
 
     fetcher, _, _ = make_fetcher(script)
     with pytest.raises(ValueError, match="2506.00788"):
-        crawler.run(rows, tmp_path, fetcher)
+        crawl_loop.run(rows, tmp_path, fetcher)
 
 
 def test_api_lookup_is_batched_and_goes_through_the_polite_fetcher():
     ids = [f"2506.{i:05d}" for i in range(150)]
     fetcher, session, clock = make_fetcher(lambda url, n: FakeResponse(body=EMPTY_ATOM.encode()))
-    assert crawler.fetch_n_versions_from_api(fetcher, ids) == {}
+    assert versions.fetch_n_versions_from_api(fetcher, ids) == {}
     assert len(session.calls) == 2  # 100 + 50
     assert session.calls[1].count(",") == 49
     assert all(s == pytest.approx(3.0) for s in clock.sleeps)  # vẫn cách nhau 3 giây
@@ -959,16 +968,16 @@ def test_api_lookup_is_batched_and_goes_through_the_polite_fetcher():
 def test_api_403_still_stops_everything():
     fetcher, _, _ = make_fetcher(lambda url, n: FakeResponse(status=403))
     with pytest.raises(CrawlBlockedError):
-        crawler.fetch_n_versions_from_api(fetcher, ["2506.00788"])
+        versions.fetch_n_versions_from_api(fetcher, ["2506.00788"])
 
 
 def test_find_ids_not_in_discovery_reports_gaps():
     rows = [{"arxiv_id": "2506.00788"}, {"arxiv_id": "2506.00790"}]
-    assert crawler.find_ids_not_in_discovery(rows, "2506.00788", "2506.00791") == [
+    assert metadata.find_ids_not_in_discovery(rows, "2506.00788", "2506.00791") == [
         "2506.00789",
         "2506.00791",
     ]
-    assert crawler.find_ids_not_in_discovery(rows, "2506.00788", "2507.00001") is None  # 2 tháng
+    assert metadata.find_ids_not_in_discovery(rows, "2506.00788", "2507.00001") is None  # 2 tháng
 
 
 def test_crawl_range_summary_lists_ids_missing_from_discovery(tmp_path: Path):
@@ -998,7 +1007,7 @@ def test_coverage_is_skipped_when_limit_cuts_the_selection(tmp_path: Path):
 
 # ---- #4, #5: RAM và thời gian
 def test_peak_and_current_rss_are_sane():
-    peak, current = crawler._peak_rss_mb(), crawler._current_rss_mb()
+    peak, current = crawl_log._peak_rss_mb(), crawl_log.current_rss_mb()
     assert peak is None or peak > 0
     assert current is None or current > 0
     if peak is not None and current is not None:
@@ -1068,14 +1077,14 @@ def test_redirect_to_another_host_is_refused_and_never_requested():
     location = "https://arxiv.org/src/2506.00788v1"
     script = lambda url, n: FakeResponse(status=301, headers={"Location": location})  # noqa: E731
     fetcher, session, _ = make_fetcher(script)
-    with pytest.raises(crawler.ForbiddenRedirectError, match="arxiv.org"):
+    with pytest.raises(fetch_types.ForbiddenRedirectError, match="arxiv.org"):
         fetcher.get("https://export.arxiv.org/src/2506.00788v1")
     assert session.calls == ["https://export.arxiv.org/src/2506.00788v1"]  # không chạm arxiv.org
 
 
 def test_redirect_without_location_is_refused():
     fetcher, _, _ = make_fetcher(lambda url, n: FakeResponse(status=302))
-    with pytest.raises(crawler.ForbiddenRedirectError):
+    with pytest.raises(fetch_types.ForbiddenRedirectError):
         fetcher.get("https://export.arxiv.org/src/2506.00788v1")
 
 
@@ -1096,7 +1105,7 @@ def test_endless_redirects_give_up():
     fetcher, session, _ = make_fetcher(script)
     with pytest.raises(FetchError, match="redirect"):
         fetcher.get("https://export.arxiv.org/src/2506.00788v1")
-    assert len(session.calls) == crawler.MAX_REDIRECTS + 1
+    assert len(session.calls) == fetch_types.MAX_REDIRECTS + 1
 
 
 def test_forbidden_redirect_becomes_an_error_record_not_a_crash(tmp_path: Path):
@@ -1123,7 +1132,7 @@ def test_real_server_redirect_to_arxiv_org_is_not_followed():
     server = _serve(Handler)
     try:
         fetcher = PoliteFetcher("UA", 3.0, sleep=lambda _s: None)
-        with pytest.raises(crawler.ForbiddenRedirectError):
+        with pytest.raises(fetch_types.ForbiddenRedirectError):
             fetcher.get(f"http://127.0.0.1:{server.server_address[1]}/src/2506.00788v1")
     finally:
         server.shutdown()
@@ -1134,28 +1143,28 @@ def test_real_server_redirect_to_arxiv_org_is_not_followed():
 def test_invalid_metadata_is_reported_in_summary_and_file_and_paper_is_still_crawled(
     tmp_path: Path, monkeypatch
 ):
-    real = crawler.build_metadata
+    real = metadata.build_metadata
 
     def bad(row):
         if row["arxiv_id"] == "2506.00788":
             raise ValueError("authors rong")
         return real(row)
 
-    monkeypatch.setattr(crawler, "build_metadata", bad)
+    patch_attr(monkeypatch, "build_metadata", bad)
     summary, session, _ = run_crawl(tmp_path)
     assert summary["metadata_errors"] == [
         {"arxiv_id": "2506.00788", "error": "ValueError: authors rong"}
     ]
     assert not (tmp_path / "2506-00788" / "metadata.json").exists()
     assert len(session.calls) == 4  # bài vẫn được crawl
-    saved = json.loads((tmp_path / crawler.METADATA_ERRORS_NAME).read_text(encoding="utf-8"))
+    saved = json.loads((tmp_path / crawl_settings.METADATA_ERRORS_NAME).read_text(encoding="utf-8"))
     assert saved[0]["arxiv_id"] == "2506.00788"
 
 
 def test_no_metadata_errors_file_when_everything_is_fine(tmp_path: Path):
     summary, _, _ = run_crawl(tmp_path)
     assert summary["metadata_errors"] == []
-    assert not (tmp_path / crawler.METADATA_ERRORS_NAME).exists()
+    assert not (tmp_path / crawl_settings.METADATA_ERRORS_NAME).exists()
 
 
 def test_missing_middle_version_date_is_flagged_not_silently_shifted(tmp_path: Path):
@@ -1168,7 +1177,7 @@ def test_missing_middle_version_date_is_flagged_not_silently_shifted(tmp_path: P
             "v4": "2025-06-09T08:00:00Z",  # thiếu v3
         },
     }
-    assert crawler._revised_dates(row) == (["2025-06-03", "2025-06-09"], [3])
+    assert metadata.revised_dates(row) == (["2025-06-03", "2025-06-09"], [3])
     summary, _, _ = run_crawl(tmp_path, papers=[row])
     assert summary["revised_dates_incomplete"] == [
         {"arxiv_id": "2506.00788", "missing_versions": [3]}
@@ -1183,7 +1192,7 @@ def test_cli_exits_2_when_discovery_lacks_n_versions(tmp_path: Path, capsys):
     del rows[0]["n_versions"]
     path = tmp_path / "d.jsonl"
     path.write_text("\n".join(json.dumps(r) for r in rows), encoding="utf-8")
-    code = crawler.main(
+    code = crawl_cli.main(
         ["--id_start", "2506.00788", "--id_end", "2506.00789", "--contact", "a@b.c",
          "--discovery", str(path), "--out", str(tmp_path / "o"), "--no_api_fallback"]
     )  # fmt: skip
@@ -1191,9 +1200,9 @@ def test_cli_exits_2_when_discovery_lacks_n_versions(tmp_path: Path, capsys):
 
 
 def test_printable_summary_shortens_long_collections():
-    shown = crawler._printable({"short": [1, 2], "long": list(range(50)), "n": 3})
+    shown = crawl_cli._printable({"short": [1, 2], "long": list(range(50)), "n": 3})
     assert shown["short"] == [1, 2] and shown["n"] == 3
-    assert "50" in shown["long"] and crawler.SUMMARY_NAME in shown["long"]
+    assert "50" in shown["long"] and crawl_settings.SUMMARY_NAME in shown["long"]
 
 
 def test_tar_gz_retains_bbl_with_tex_and_rejects_bbl_only():
