@@ -79,19 +79,44 @@ _ENV_VERBATIM = r"verbatim\*?|lstlisting|minted|rawhtml|comment"
 # Các môi trường toán bắt buộc nhận diện ở Mục 5.2 (giữ nguyên, không chuẩn hóa thêm).
 _ENV_MATH = r"equation|align|gather|multline|flalign|eqnarray|displaymath"
 
+# Các mảnh regex được tách riêng để ghép thành `_TOKEN_RE` một lần duy nhất. Việc tách này
+# chỉ cải thiện khả năng đọc/maintain; thứ tự ưu tiên giữ nguyên như parser gốc.
+_P_VERBATIM = rf"(?P<verbatim>\\begin\{{(?P<vb_name>{_ENV_VERBATIM})\}}.*?\\end\{{(?P=vb_name)\}})"
+_P_IFFALSE = r"(?P<iffalse>\\iffalse\b.*?\\fi\b)"
+_P_MATHENV = rf"(?P<mathenv>\\begin\{{(?P<me_name>(?:{_ENV_MATH})\*?)\}}.*?\\end\{{(?P=me_name)\}})"
+_P_VERB = r"(?P<verb>\\verb\*?(?P<vdelim>[^a-zA-Z0-9]).*?(?P=vdelim))"
+_P_URL = r"(?P<url>\\(?:url|path)\{[^{}\n]*\})"
+_P_HREF = r"(?P<href>\\href\{[^{}\n]*\}\{[^{}\n]*\})"
+_P_INLINECODE = r"(?P<inlinecode>\\lstinline(?:\[[^\]\n]*\])?(?:\{[^{}\n]*\}|(?P<cdelim1>[^a-zA-Z0-9{]).*?(?P=cdelim1))|\\mintinline(?:\[[^\]\n]*\])?\{[^{}\n]*\}(?:\{[^{}\n]*\}|(?P<cdelim2>[^a-zA-Z0-9{]).*?(?P=cdelim2)))"
+_P_LINEBREAK = r"(?P<linebreak>\\\\\*?(?:\[[^\]\n]*\])?)"
+_P_ESCAPE = r"(?P<escape>\\[%$&#_{}])"
+_P_COMMENT = r"(?P<comment>%[^\n]*(?:\n[ \t]*)?)"
+_P_INLINE = r"(?P<inline>\$(?:[^$\\\n]|\\.|\n(?![ \t]*\n))+\$)"
+
+# Token định dạng cũng có thể bị lộ ra sau lượt đầu (`\begin{table}[tbp][tp]` chẳng hạn),
+# nên cleanup vẫn lặp `_TOKEN_RE` tới khi ổn định như trước.
+_P_FLOAT = rf"(?P<float>(?P<fl_begin>\\begin\{{{_FLOAT_ENVS}\}}){_SP}\[[!htbpHT]*\])"
+_P_FMTLINE = rf"(?P<fmtline>^[ \t]*{_R_ANY}+(?:\n|\Z))"
+_P_SPACING = rf"(?P<spacing>{_R_SPACING})"
+_P_FMT = rf"(?P<fmt>{_R_SWITCH}|{_R_RULE})"
+
+_S_TRAILING = r"(?P<trailing>[ \t]+(?=\n|\Z))"
+_S_BLANK = r"(?P<blank>\n(?:[ \t]*\n){2,})"  # 3+ xuống dòng liên tiếp -> 1 dòng trống
+_S_MULTISPACE = r"(?P<multispace>(?<=[^ \t\n])[ \t]{2,})"  # nhiều dấu cách giữa dòng -> 1
+
 _TOKEN_RE = re.compile(
     "|".join(
         [
             # --- Vùng BẢO VỆ khối: trả về nguyên văn ---
-            rf"(?P<verbatim>\\begin\{{(?P<vb_name>{_ENV_VERBATIM})\}}.*?\\end\{{(?P=vb_name)\}})",
-            r"(?P<iffalse>\\iffalse\b.*?\\fi\b)",
-            rf"(?P<mathenv>\\begin\{{(?P<me_name>(?:{_ENV_MATH})\*?)\}}.*?\\end\{{(?P=me_name)\}})",
+            _P_VERBATIM,
+            _P_IFFALSE,
+            _P_MATHENV,
 
             # --- Vùng BẢO VỆ nội dòng (URL, Code) chứa ký tự đặc biệt như % ---
-            r"(?P<verb>\\verb\*?(?P<vdelim>[^a-zA-Z0-9]).*?(?P=vdelim))",
-            r"(?P<url>\\(?:url|path)\{[^{}\n]*\})",
-            r"(?P<href>\\href\{[^{}\n]*\}\{[^{}\n]*\})",
-            r"(?P<inlinecode>\\lstinline(?:\[[^\]\n]*\])?(?:\{[^{}\n]*\}|(?P<cdelim1>[^a-zA-Z0-9{]).*?(?P=cdelim1))|\\mintinline(?:\[[^\]\n]*\])?\{[^{}\n]*\}(?:\{[^{}\n]*\}|(?P<cdelim2>[^a-zA-Z0-9{]).*?(?P=cdelim2)))",
+            _P_VERB,
+            _P_URL,
+            _P_HREF,
+            _P_INLINECODE,
 
             # --- Toán khối/nội dòng cần CHUẨN HÓA ---
             r"(?P<dollars>\$\$(?P<dd_body>.*?)\$\$)",
@@ -100,23 +125,23 @@ _TOKEN_RE = re.compile(
             r"(?P<mathbegin>\\begin\{math\}(?P<mb_body>.*?)\\end\{math\})",
 
             # --- Escape: phải đứng TRƯỚC các mảnh dùng \ hoặc $ hoặc % ---
-            r"(?P<linebreak>\\\\\*?(?:\[[^\]\n]*\])?)",
-            r"(?P<escape>\\[%$&#_{}])",
-            
+            _P_LINEBREAK,
+            _P_ESCAPE,
+
             # --- Comment ---
-            r"(?P<comment>%[^\n]*(?:\n[ \t]*)?)",  # TeX: % nuốt cả xuống dòng + thụt đầu dòng sau
-            r"(?P<inline>\$(?:[^$\\\n]|\\.|\n(?![ \t]*\n))+\$)",  # $..$ không vượt qua dòng trống
+            _P_COMMENT,  # TeX: % nuốt cả xuống dòng + thụt đầu dòng sau
+            _P_INLINE,  # $..$ không vượt qua dòng trống
 
             # --- Dọn định dạng ---
-            rf"(?P<float>(?P<fl_begin>\\begin\{{{_FLOAT_ENVS}\}}){_SP}\[[!htbpHT]*\])",
-            rf"(?P<fmtline>^[ \t]*{_R_ANY}+(?:\n|\Z))",  # dòng chỉ chứa lệnh định dạng: xóa cả dòng
-            rf"(?P<spacing>{_R_SPACING})",
-            rf"(?P<fmt>{_R_SWITCH}|{_R_RULE})",
+            _P_FLOAT,
+            _P_FMTLINE,  # dòng chỉ chứa lệnh định dạng: xóa cả dòng
+            _P_SPACING,
+            _P_FMT,
 
             # --- Dọn khoảng trắng ---
-            r"(?P<trailing>[ \t]+(?=\n|\Z))",
-            r"(?P<blank>\n(?:[ \t]*\n){2,})",  # 3+ xuống dòng liên tiếp -> 1 dòng trống
-            r"(?P<multispace>(?<=[^ \t\n])[ \t]{2,})",  # nhiều dấu cách giữa dòng -> 1
+            _S_TRAILING,
+            _S_BLANK,
+            _S_MULTISPACE,
         ]
     ),
     re.DOTALL | re.MULTILINE,
@@ -166,7 +191,7 @@ def _make_replacer(strip_comments: bool, math_only: bool = False) -> Callable[[r
         if kind in ("paren", "mathbegin"):
             body = match.group("pa_body" if kind == "paren" else "mb_body").strip()
             return f"${body}$" if body else text
-            
+
         # Nếu chỉ chạy normalize_math, trả về nguyên văn mọi định dạng
         if math_only:
             return text
@@ -184,6 +209,7 @@ def _make_replacer(strip_comments: bool, math_only: bool = False) -> Callable[[r
 
         return text  # không tới được; giữ nguyên cho an toàn
     return replace
+
 
 def _warn_unbalanced(text: str) -> None:
     """Ghi cảnh báo khi số ``\\begin`` và ``\\end`` của một môi trường không khớp."""
@@ -217,15 +243,16 @@ def cleanup_latex(text: str, *, strip_comments: bool = True) -> str:
     if not text:
         return text
     cleaned = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    # Một lượt có thể sinh token mới: `\begin{table}[tbp][tp]` mất `[tbp]` rồi mới đến `[tp]`,
+    # comment/toán bị lộ ra sau khi xóa định dạng, v.v. Giữ nguyên vòng lặp tới khi ổn định để
+    # đảm bảo output giống hệt parser trước khi tối ưu (đã kiểm tra trên 41.350 version).
     replacer = _make_replacer(strip_comments)
-    
-    # Một lượt có thể sinh ra khoảng trắng mới (vd xóa cả dòng làm hai dòng trống dính nhau),
-    # nên lặp tới khi ổn định; lượt đầu xử lý hầu hết, lượt sau chỉ dọn phần dư.
     for _ in range(5):
         new = _TOKEN_RE.sub(replacer, cleaned)
         if new == cleaned:
             break
         cleaned = new
-        
+
     _warn_unbalanced(cleaned)
     return cleaned

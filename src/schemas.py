@@ -80,6 +80,7 @@ class Element(FlatModel):
 
 class Hierarchy(FlatModel):
     """Một dòng của bảng `hierarchy`: cạnh element-cha của từng version."""
+
     arxiv_id: ArxivId
     version: Version
     element_id: NonEmptyStr

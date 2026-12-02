@@ -3,6 +3,12 @@ crawler:
   delay_seconds: 3
   max_retries: 3
   timeout: 60
+  # Timeout ĐỌC (giây): kết nối treo quá mức này thì cắt và tải tiếp bằng Range.
+  timeout_read: 30
+  # Số luồng trích xuất chạy nền (việc TẢI vẫn tuần tự, một kết nối tới arXiv).
+  extract_workers: 1
+  # Luồng tải chờ khi gói đã tải mà chưa trích xuất (data/sources/<name>/) vượt mức này (GB).
+  max_spool_gb: 2
 s2_api:
   base_url: "https://api.semanticscholar.org/graph/v1"
   delay_seconds: 1
@@ -27,3 +33,28 @@ m3_labeling:
     bao: "2503.16914-2503.21913"
     nhi: "2502.18235-2503.01913"   # đi qua hai tháng: 2502.18235 -> 2502.21321, 2503.00001 -> 2503.01913
     khang: "2411.03799-2411.08798"
+pipeline:
+  # Số bài tối đa cho `--stage all` (chỉ chạy thử, KHÔNG dùng để benchmark).
+  all_stage_limit: 5
+  # Cứ bao nhiêu bài thì ghi checkpoint một lần (1 = ghi sau mỗi bài, an toàn nhất).
+  checkpoint_every: 1
+m2:
+  # Tổng dung lượng .tex sau khi ghép vượt ngưỡng này -> chạy chế độ nhẹ (degrade).
+  max_tex_bytes: 5000000
+  # Vượt ngưỡng này -> bỏ qua bài (skipped_large), kể cả ở chế độ nhẹ.
+  max_tex_bytes_skip: 20000000
+  # Độ sâu tối đa của \input/\include khi ghép nguồn.
+  max_include_depth: 10
+  # Trần thời gian xử lý một bài (giây); vượt -> hủy worker, đánh dấu timeout.
+  paper_timeout_s: 120
+  # Trần số node cây; vượt -> cắt bớt và ghi cờ truncated.
+  max_nodes: 200000
+  # Số dòng tối đa trong danh sách `failures` của summary (tổng vẫn ở n_failed).
+  failures_max: 100
+  # Chạy bài trong tiến trình worker riêng để ngắt được bài treo (đặt false chỉ khi test).
+  use_worker: true
+  # Số worker CPU chạy song song; bị chặn bởi cpu_count()-1 để nhường CPU cho hệ điều hành.
+  n_workers: 4
+  # Chu kỳ lấy mẫu RAM/đĩa của Profiler (giây) và số mẫu RAM giữa hai lần đo đĩa.
+  profiler_interval_s: 0.5
+  profiler_disk_every: 10
