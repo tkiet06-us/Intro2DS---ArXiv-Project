@@ -18,7 +18,13 @@ Các lệnh (chạy từ thư mục gốc repo):
 
 Quy ước nhãn (theo phản hồi của giảng viên, 28/11/2026):
     - Một NHÃN là một cặp (entry BibTeX, reference) khớp nhau. Entry không khớp reference nào
-      KHÔNG phải nhãn và không phải mẫu hợp lệ: không tính quota, không vào |Q| của MRR@5.
+      KHÔNG phải nhãn và không phải mẫu hợp lệ: không tính quota, không dùng để train, không vào
+      |Q| của MRR@5 (Valid/Test).
+    - Entry người gán chọn NONE vẫn được GHI LẠI với ``label_status = "no_match_confirmed"``
+      (``groundtruth_arxiv_id = null``) để làm bộ chuẩn đo precision của luật gán tự động
+      (``auto_label evaluate --gold-labels``, lỗi ``false_on_none``). ``train.py`` và
+      ``split.py`` chỉ dùng record ``matched`` nên các record này không vào train/valid/test.
+      Ô ``answer`` để TRỐNG thì không ghi gì (chưa ai xem, không biết khớp hay không).
     - Mỗi bài gán tay cần >= 20 cặp khớp; mỗi thành viên >= 5 bài và >= 100 cặp khớp.
     - Bài đã gán tay không được đưa qua gán tự động.
     - Bài tự động: 10% số bài chưa gán tay của TỪNG thành viên (tính theo số bài).
@@ -27,11 +33,15 @@ Dữ liệu mỗi bài ``<root>/<yymm-id>/``: ``refs.bib`` (M2), ``references.js
 ``metadata.json`` (M1). Chỉ bài CÓ ``refs.bib`` mới được chọn, để ``citation_key`` khớp bảng
 ``bibtex`` cuối cùng (xem ``corpus.py``).
 
-Định dạng file nhãn tay (chỉ chứa các cặp khớp)::
+Định dạng file nhãn tay ``data/labels/m3_label_result/<yymm-id>.json`` (theo thứ tự dòng
+của phiếu; chỉ record ``matched`` là nhãn)::
 
     {"arxiv_id": "2410.14408", "label_source": "manual",
      "labels": [{"citation_key": "...", "groundtruth_arxiv_id": "2309.17219",
-                 "label_status": "matched", "annotator": "kiet", "rule": null, "note": ""}]}
+                 "label_status": "matched", "annotator": "kiet", "rule": null, "note": ""},
+                {"citation_key": "...", "groundtruth_arxiv_id": null,
+                 "label_status": "no_match_confirmed", "annotator": "kiet", "rule": null,
+                 "note": ""}]}
 """
 
 from __future__ import annotations
@@ -62,6 +72,7 @@ from src.m3_matching.corpus import PaperRecord, load_paper
 logger = logging.getLogger(__name__)
 
 MATCHED = "matched"
+NO_MATCH = "no_match_confirmed"  # người gán chọn NONE: không phải nhãn, chỉ để đo luật auto
 NONE_CHOICE = "NONE | không khớp hoặc không chắc (không tính)"
 SHEET_LABEL = "nhan"
 SHEET_CANDS = "ung_vien"
@@ -425,6 +436,8 @@ class SheetResult:
     member: str
     role: str
     labels: list[dict] = field(default_factory=list)  # CHỈ các cặp khớp (label_status matched)
+    # Mọi record sẽ ghi ra file nhãn, theo thứ tự dòng của phiếu: matched + no_match_confirmed.
+    records: list[dict] = field(default_factory=list)
     answers: dict[str, str | None] = field(default_factory=dict)  # key -> ID | None (NONE)
     n_rows: int = 0
     n_none: int = 0
@@ -503,16 +516,22 @@ def read_sheet(path: Path, paper: PaperRecord, member: str, role: str) -> SheetR
             res.errors.append(f"{where}: answer '{r[i_ans]}' không đọc được")
         elif kind == "id" and cid not in pool:
             res.errors.append(f"{where}: {cid} không nằm trong danh sách ứng viên")
-        elif kind == "none":  # không khớp: không phải nhãn, chỉ đếm để báo tiến độ
+        elif kind == "none":  # không khớp: KHÔNG phải nhãn (không tính quota), chỉ ghi lại
             res.answers[key] = None
             res.n_none += 1
+            res.records.append({
+                "citation_key": key, "groundtruth_arxiv_id": None, "label_status": NO_MATCH,
+                "annotator": member, "rule": None, "note": note,
+            })
         else:
             res.answers[key] = cid
             used[cid].append(key)
-            res.labels.append({
+            rec = {
                 "citation_key": key, "groundtruth_arxiv_id": cid, "label_status": MATCHED,
                 "annotator": member, "rule": None, "note": note,
-            })
+            }
+            res.labels.append(rec)
+            res.records.append(rec)
     missing = keys - seen
     if missing:
         res.errors.append(f"phiếu thiếu {len(missing)} entry của refs.bib (bị xóa dòng?)")
@@ -717,7 +736,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
         print("Chưa nhập: sửa hết lỗi/đủ quota trước, hoặc thêm --allow-partial để nhập các bài đã đạt.")
         return 1
     args.out_dir.mkdir(parents=True, exist_ok=True)
-    n = 0
+    n = n_matched = n_no_match = 0
     for r in results:
         if r.role == "cross" or r.errors or len(r.labels) < MIN_PAIRS_PER_PAPER:
             continue
@@ -727,10 +746,14 @@ def _cmd_import(args: argparse.Namespace) -> int:
             if old.get("label_source") != "manual":  # không đè nhãn auto bằng nhầm lẫn
                 print(f"  BỎ QUA {path}: đang là nhãn {old.get('label_source')}, xóa tay nếu chắc chắn")
                 continue
-        doc = {"arxiv_id": r.arxiv_id, "label_source": "manual", "labels": r.labels}
+        # Ghi cả matched lẫn no_match_confirmed (NONE); quota ở trên chỉ đếm matched.
+        doc = {"arxiv_id": r.arxiv_id, "label_source": "manual", "labels": r.records}
         path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         n += 1
-    print(f"Đã ghi {n} file nhãn tay vào {args.out_dir}")
+        n_matched += len(r.labels)
+        n_no_match += len(r.records) - len(r.labels)
+    print(f"Đã ghi {n} file nhãn tay vào {args.out_dir}: {n_matched} cặp matched (nhãn), "
+          f"{n_no_match} entry no_match_confirmed (chỉ để đo luật auto, không train/đánh giá)")
     return 0
 
 

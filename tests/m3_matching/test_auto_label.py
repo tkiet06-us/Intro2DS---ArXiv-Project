@@ -298,7 +298,7 @@ def test_mutual_rejects_ties_on_column():
 
 
 def test_default_rules_use_mutual_title_rule():
-    assert A.DEFAULT_RULE_NAMES[-1].endswith("|mutual")
+    assert A.RULES_NAME[-1].endswith("|mutual")
 
 
 def test_cli_audit_writes_missed_candidates(tmp_path):

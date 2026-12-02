@@ -78,7 +78,9 @@ AUTHOR_MODES = ("none", "first", "any")
 #: 4, precision 0,996 -> 0,999, recall 0,831 -> 0,822. Hạ ngưỡng xuống 0,80 chỉ thêm ~0,8%
 #: recall nên giữ 0,90.
 #: Sửa ở đây khi khảo sát lại trên nhãn tay (lệnh ``evaluate --gold-labels``), KHÔNG dùng bài Test.
-DEFAULT_RULE_NAMES: tuple[str, ...] = (
+#: CHỐT CỨNG cho giai đoạn gán nhãn: lệnh ``label`` CHỈ chạy chuỗi này (không có ``--rules``), để
+#: mọi nhãn auto sinh ra bởi đúng một bộ luật cố định. ``evaluate``/``audit`` vẫn đo được luật khác.
+RULES_NAME: tuple[str, ...] = (
     ARXIV_RULE,
     "title_lev_compact>=1.00|any",
     "title_lev>=0.90|m0.05|any|mutual",
@@ -297,7 +299,7 @@ class Rule:
 
 def default_rules() -> list[Rule]:
     """Chuỗi luật mặc định (thứ tự = ưu tiên)."""
-    return [Rule.from_name(n) for n in DEFAULT_RULE_NAMES]
+    return [Rule.from_name(n) for n in RULES_NAME]
 
 
 # =============================================================================
@@ -592,7 +594,9 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
 
 
 def _cmd_label(args: argparse.Namespace) -> int:
-    rules = [Rule.from_name(n) for n in args.rules] if args.rules else default_rules()
+    # Luật đã chốt ở giai đoạn gán nhãn: luôn dùng RULES_NAME, không nhận luật từ CLI.
+    rules = default_rules()
+    logger.info("Chuỗi luật cố định (RULES_NAME): %s", " -> ".join(r.name for r in rules))
     ids = _read_ids(args.ids_file)
     n_written = 0
     dirs = _paper_dirs(args.raw_root, ids)
@@ -711,8 +715,6 @@ def build_parser() -> argparse.ArgumentParser:
     lb.add_argument("--out-dir", type=Path, default=Path("data/labels/m3_label_result"),
                     help="thư mục ghi file nhãn auto <yymm-id>.json, chung với nhãn tay "
                          "(mặc định: data/labels/m3_label_result)")
-    lb.add_argument("--rules", nargs="*", default=None,
-                    help=f"tên luật theo thứ tự ưu tiên; mặc định {list(DEFAULT_RULE_NAMES)}")
     return ap
 
 
