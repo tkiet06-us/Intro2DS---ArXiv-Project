@@ -194,6 +194,33 @@ def test_parse_bib_file_skips_string_and_comment_entries(tmp_path):
     assert entries[0]["year"] == 2020
 
 
+@pytest.mark.parametrize(("opener", "closer"), [("{", "}"), ("(", ")")])
+def test_parse_bib_file_strips_comments_before_scanning_entries(tmp_path, opener, closer):
+    bib = tmp_path / "refs.bib"
+    bib.write_text(
+        "% @article{fake, title = {Fake Entry}}\n"
+        f"@article{opener}real,\n"
+        '  title = "A 50% Improvement", % unmatched {\n'
+        "  journal = {100% Science},\n"
+        r"  url = {https://example.org/100\%}," "\n"
+        "  year = {2020},\n"
+        f"{closer}\n"
+        "@article{next, author = {Next Author}, year = {2021}}\n"
+        "% @article{fake_at_eof, title = {Fake Entry}}",
+        encoding="utf-8",
+    )
+
+    entries = parse_bib_file(bib)
+
+    assert [entry["citation_key"] for entry in entries] == ["real", "next"]
+    assert entries[0]["title"] == "A 50% Improvement"
+    assert entries[0]["journal"] == "100% Science"
+    assert entries[0]["url"] == r"https://example.org/100\%"
+    assert entries[0]["year"] == 2020
+    assert entries[0]["authors"] == []
+    assert entries[1]["year"] == 2021
+
+
 def test_extract_bibtex_preserves_parentheses_and_spaces_in_keys(tmp_path):
     version_dir = tmp_path / "v1"
     version_dir.mkdir()

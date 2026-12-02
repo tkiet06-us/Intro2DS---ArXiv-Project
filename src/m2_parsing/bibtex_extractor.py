@@ -87,8 +87,9 @@ _LATEX_ESCAPES = {
 }
 
 # Entry trong file .bib: @article{key, ...} hoặc @article(key, ...)
+_ENTRY_OPEN_RE = re.compile(r"@\s*(?P<type>[A-Za-z]+)\s*(?P<open>[{(])")
 _ENTRY_START_RE = re.compile(
-    r"@\s*(?P<type>[A-Za-z]+)\s*(?P<open>[{(])\s*(?P<key>[^,{}]+?)\s*,",
+    _ENTRY_OPEN_RE.pattern + r"\s*(?P<key>[^,{}]+?)\s*,",
     re.IGNORECASE,
 )
 _FIELD_RE = re.compile(r"(?P<name>[A-Za-z][\w-]*)\s*=\s*", re.IGNORECASE)
@@ -1234,31 +1235,44 @@ def extract_cited_keys(latex: str) -> set[str]:
                 keys.add(k)
     return keys
 
-def _strip_bib_comments(body: str) -> str:
+def _strip_bib_comments(text: str) -> str:
+    """Bỏ comment phần trăm trước khi tách entry, giữ nguyên giá trị field."""
     out: list[str] = []
-    depth = 0
+    entry_close = ""
+    brace_depth = 0
     in_quote = False
     i = 0
-    while i < len(body):
-        ch = body[i]
-        if ch == "\\" and i + 1 < len(body):
-            out.append(body[i : i + 2])
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            out.append(text[i : i + 2])
             i += 2
             continue
-        if ch == '"' and depth == 0:
+        if ch == "%" and brace_depth == 0 and not in_quote:
+            newline = text.find("\n", i + 1)
+            if newline == -1:
+                break
+            i = newline
+            continue
+        if not entry_close:
+            if ch == "@" and (match := _ENTRY_OPEN_RE.match(text, i)):
+                entry_close = "}" if match.group("open") == "{" else ")"
+                out.append(match.group())
+                i = match.end()
+                continue
+        elif ch == '"' and brace_depth == 0:
             in_quote = not in_quote
         elif not in_quote:
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth = max(0, depth - 1)
-            elif ch == "%" and depth == 0:
-                while i < len(body) and body[i] != "\n":
-                    i += 1
-                continue
+            if ch == entry_close and brace_depth == 0:
+                entry_close = ""
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}" and brace_depth:
+                brace_depth -= 1
         out.append(ch)
         i += 1
     return "".join(out)
+
 
 def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> list[dict]:
     """Đọc một file ``.bib`` và trả về danh sách entry đã chuẩn hóa.
@@ -1271,7 +1285,7 @@ def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> lis
         Danh sách entry theo thứ tự trong file. Entry ``@comment``/``@string``/
         ``@preamble`` bị bỏ qua.
     """
-    text = _read_file(Path(path))
+    text = _strip_bib_comments(_read_file(Path(path)))
     filter_keys_lower = {k.casefold() for k in filter_keys} if filter_keys else None
 
     entries: list[dict] = []
@@ -1285,7 +1299,7 @@ def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> lis
         open_char = match.group("open")
         close_char = "}" if open_char == "{" else ")"
         body, _ = _read_delimited(text, match.end("open"), open_char, close_char)
-        fields = _parse_bib_fields(_strip_bib_comments(body))
+        fields = _parse_bib_fields(body)
         entries.append(_entry_from_bib_fields(key, fields, entry_type))
     return entries
 
