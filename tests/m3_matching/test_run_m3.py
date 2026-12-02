@@ -1,4 +1,4 @@
-"""Kiểm thử src/m3_matching/run_m3.py: một lệnh từ bảng + nhãn tới predictions và các file thống kê."""
+"""Kiểm thử src/m3_matching/pipeline/run_m3.py: một lệnh từ bảng + nhãn tới predictions và các file thống kê."""
 import json
 import random
 import sys
@@ -10,9 +10,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import synth as S  # noqa: E402
 
-from src.m3_matching import evaluate as E  # noqa: E402
-from src.m3_matching import run_m3 as R  # noqa: E402
-from src.m3_matching import split as SP  # noqa: E402
+from src.m3_matching import evaluation as E  # noqa: E402
+from src.m3_matching.labeling import split as SP  # noqa: E402
+from src.m3_matching.pipeline import run_m3 as R  # noqa: E402
 
 OUTPUTS = ["config.json", "data_stats.csv", "split.json", "split_summary.csv", "label_issues.csv", "dropped_labels.csv",
            "feature_stats.csv", "policy_stats.csv", "ablation_valid.csv", "selection.csv", "results.csv",

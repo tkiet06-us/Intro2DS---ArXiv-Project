@@ -1,7 +1,7 @@
-"""Kiểm thử src/m3_matching/raw_loader.py trên một thư mục bài giả."""
+"""Kiểm thử src/m3_matching/data/raw_loader.py trên một thư mục bài giả."""
 import json
 
-from src.m3_matching.raw_loader import load_raw_tables
+from src.m3_matching.data.raw_loader import load_raw_tables
 
 BIB = """@inproceedings{vaswani2017attention,
   title = {Attention is all you need},

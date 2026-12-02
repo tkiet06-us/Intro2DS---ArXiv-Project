@@ -1,41 +1,6 @@
-"""Gán nhãn tự động bằng luật cổ điển (regex, độ giống chuỗi) và đo precision/recall của luật (M3).
+"""Gán nhãn tự động bằng luật cổ điển (regex ID arXiv, độ giống tiêu đề) và đo precision/recall của luật.
 
-Đề (Data Labelling): gán nhãn tự động cho ít nhất 10% số bài ngoài nhóm manual, bằng "classic
-tools such as regex or string similarity heuristics". Module này:
-
-1. Tính các điểm giống nhau cho mọi cặp (mục BibTeX, ứng viên) của một bài (:func:`score_paper`).
-2. Định nghĩa luật (:class:`Rule`): luật ID arXiv (regex) và luật tiêu đề có tham số (độ đo,
-   ngưỡng, khoảng cách với ứng viên thứ hai, ràng buộc tác giả/năm).
-3. Áp một chuỗi luật theo thứ tự ưu tiên (:func:`label_paper`) -> label record đúng định dạng
-   ``ml_design.md`` mục 3 (``matched`` có ``rule``; không luật nào khớp thì ``unresolved``).
-4. Đo precision/recall từng luật và cả chuỗi luật so với một bộ nhãn chuẩn
-   (:func:`evaluate_rules`). Bộ nhãn chuẩn là nhãn tay (``data/labels``) hoặc, khi chưa có,
-   "nhãn bạc" (:func:`silver_gold`) suy từ ID arXiv ghi ngay trong mục BibTeX.
-
-Cách chạy (từ thư mục gốc repo)::
-
-    # Khảo sát luật trên nhãn bạc (chưa cần nhãn tay), xuất bảng precision/recall
-    python -m src.m3_matching.auto_label evaluate --raw-root data/raw/papers_kiet --limit 300
-
-    # Khi đã có nhãn tay: đo lại trên nhãn tay
-    python -m src.m3_matching.auto_label evaluate --raw-root data/raw/papers_kiet \\
-        --gold-labels data/labels
-
-    # Sinh file nhãn auto cho các bài trong danh sách
-    python -m src.m3_matching.auto_label label --raw-root data/raw/papers_kiet \\
-        --ids-file data/labels/auto_ids.txt --one-to-one   # ghi vào data/labels/m3_label_result
-
-    # Ước lượng recall theo chiều ngược (chưa cần nhãn tay): xuất ứng viên KHÔNG được gán để soát
-    python -m src.m3_matching.auto_label audit --raw-root data/raw/papers_all \\
-        --processed-root data/raw/papers_all --ids-file data/labels/auto_ids.txt --papers 20
-
-Quy định (giải đáp của giảng viên 28/11/2026): nhãn tự động phải do một thuật toán ĐỊNH SẴN
-sinh ra (regex, độ giống chuỗi), không dùng mô hình matching mà nhóm huấn luyện; chỉ cặp khớp
-(``matched``) là nhãn, ``unresolved`` không phải nhãn; bài đã gán tay không được gán tự động.
-Luật phải được chốt TRƯỚC khi sinh nhãn và không được chỉnh theo kết quả trên tập Test.
-
-Tham khảo: Levenshtein (Levenshtein, 1966) và token_set_ratio/partial_ratio của thư viện
-rapidfuzz (https://github.com/rapidfuzz/RapidFuzz).
+CLI: ``evaluate`` (đo luật), ``label`` (ghi file nhãn auto), ``audit`` (soát ứng viên chưa được gán).
 """
 
 from __future__ import annotations
@@ -55,13 +20,14 @@ from rapidfuzz.distance import Levenshtein
 
 from src.common.ids import to_folder_name
 from src.common.utils_io import write_json
-from src.m3_matching import features as feat
-from src.m3_matching.corpus import PaperRecord, iter_paper_dirs, load_paper
+from src.m3_matching.data.corpus import PaperRecord, iter_paper_dirs, load_paper
+from src.m3_matching.data.labels import AUTO, MANUAL, MATCHED, NO_MATCH, UNRESOLVED, iter_label_docs
+from src.m3_matching.modeling import features as feat
+from src.m3_matching.paths import DEFAULT_LABEL_OUT_DIR, DEFAULT_PAPERS_DIR
 from src.schemas import Bibtex, Reference
 
 logger = logging.getLogger(__name__)
 
-MATCHED, UNRESOLVED, NO_MATCH = "matched", "unresolved", "no_match_confirmed"
 ARXIV_RULE = "arxiv_in_url"  # tên luật mà train.RULE_MASK_FEATURES che feature tương ứng
 METRICS = ("lev", "lev_compact", "token_set", "partial")
 AUTHOR_MODES = ("none", "first", "any")
@@ -90,9 +56,6 @@ RULES_NAME: tuple[str, ...] = (
 TARGET_PRECISION = 0.98
 
 
-# =============================================================================
-# Điểm giống nhau của mọi cặp trong một bài
-# =============================================================================
 @dataclass
 class PaperScores:
     """Ma trận điểm (m mục x n ứng viên) của một bài. NaN = thiếu dữ liệu để so."""
@@ -143,15 +106,7 @@ def _similarity(a: list[str], b: list[str], scorer, scale: float) -> np.ndarray:
 
 
 def score_paper(entries: Sequence[Bibtex], candidates: Sequence[Reference]) -> PaperScores:
-    """Tính mọi điểm cần cho luật trên ma trận m x n của một bài.
-
-    Args:
-        entries: Mục BibTeX của bài (sau dedup).
-        candidates: Pool reference có arXiv ID của cùng bài.
-
-    Returns:
-        ``PaperScores`` với các ma trận (m, n).
-    """
+    """Tính mọi điểm cần cho luật trên ma trận m x n của một bài."""
     m, n = len(entries), len(candidates)
     e_titles = [_title(e.title) for e in entries]
     c_titles = [_title(c.ref_title) for c in candidates]
@@ -192,9 +147,6 @@ def score_paper(entries: Sequence[Bibtex], candidates: Sequence[Reference]) -> P
     )
 
 
-# =============================================================================
-# Luật
-# =============================================================================
 @dataclass(frozen=True)
 class Rule:
     """Một luật gán nhãn. ``kind="arxiv_id"`` là luật regex; còn lại là luật tiêu đề.
@@ -302,23 +254,10 @@ def default_rules() -> list[Rule]:
     return [Rule.from_name(n) for n in RULES_NAME]
 
 
-# =============================================================================
-# Gán nhãn một bài
-# =============================================================================
 def predict_paper(
     scores: PaperScores, rules: Sequence[Rule], one_to_one: bool = False
 ) -> list[tuple[str | None, str | None]]:
-    """Áp chuỗi luật: mỗi mục lấy kết quả của luật ĐẦU TIÊN khớp.
-
-    Args:
-        scores: Điểm của bài.
-        rules: Luật theo thứ tự ưu tiên.
-        one_to_one: True thì nếu nhiều mục cùng trỏ một ứng viên, chỉ giữ mục có luật ưu tiên
-            hơn (rồi điểm cao hơn); các mục còn lại thành ``None``.
-
-    Returns:
-        Mỗi mục một cặp ``(ref_arxiv_id dự đoán hoặc None, tên luật hoặc None)``.
-    """
+    """Áp chuỗi luật: mỗi mục lấy kết quả của luật ĐẦU TIÊN khớp."""
     picks: list[tuple[int, int, float] | None] = []
     for i in range(len(scores.entry_keys)):
         chosen = None
@@ -343,10 +282,10 @@ def predict_paper(
 
 
 def label_paper(paper: PaperRecord, rules: Sequence[Rule], one_to_one: bool = False) -> dict:
-    """Sinh nội dung file nhãn auto của một bài (định dạng ``ml_design.md`` mục 3).
+    """Sinh nội dung file nhãn auto của một bài.
 
-    Mọi mục BibTeX đều có record (``check_labels`` 3.3.4): khớp thì ``matched`` + ``rule``,
-    không luật nào khớp thì ``unresolved`` (KHÔNG phải no-match, xem ml_design 3.5).
+    Mọi mục BibTeX đều có record: khớp thì ``matched`` + ``rule``,
+    không luật nào khớp thì ``unresolved`` (KHÔNG phải no-match).
     """
     preds = predict_paper(score_paper(paper.entries, paper.candidates), rules, one_to_one)
     labels = []
@@ -359,12 +298,9 @@ def label_paper(paper: PaperRecord, rules: Sequence[Rule], one_to_one: bool = Fa
             "rule": rule,
             "note": "",
         })
-    return {"arxiv_id": paper.arxiv_id, "label_source": "auto", "labels": labels}
+    return {"arxiv_id": paper.arxiv_id, "label_source": AUTO, "labels": labels}
 
 
-# =============================================================================
-# Bộ nhãn chuẩn để đo
-# =============================================================================
 Gold = dict[tuple[str, str], str | None]  # (arxiv_id, citation_key) -> ID đúng hoặc None
 
 
@@ -391,13 +327,10 @@ def silver_gold(papers: Iterable[tuple[PaperRecord, PaperScores]]) -> Gold:
     return gold
 
 
-def gold_from_labels(labels_dir: Path, source: str = "manual") -> Gold:
+def gold_from_labels(labels_dir: Path, source: str = MANUAL) -> Gold:
     """Đọc nhãn tay (``matched`` và ``no_match_confirmed``) từ các file ``<id>.json``."""
     gold: Gold = {}
-    for path in sorted(Path(labels_dir).glob("*.json")):
-        if path.name == "split.json":
-            continue
-        doc = json.loads(path.read_text(encoding="utf-8"))
+    for _, doc in iter_label_docs(labels_dir):
         if doc.get("label_source") != source:
             continue
         for rec in doc.get("labels", []):
@@ -409,9 +342,6 @@ def gold_from_labels(labels_dir: Path, source: str = "manual") -> Gold:
     return gold
 
 
-# =============================================================================
-# Đo precision / recall
-# =============================================================================
 @dataclass
 class RuleReport:
     """Kết quả của một luật (hoặc chuỗi luật) trên bộ nhãn chuẩn và trên toàn bộ mục."""
@@ -500,9 +430,6 @@ def select_rules(reports: Sequence[RuleReport], target: float = TARGET_PRECISION
     return sorted(ok, key=lambda r: (-r.recall, -r.precision))
 
 
-# =============================================================================
-# CLI
-# =============================================================================
 def _read_ids(path: Path | None) -> set[str] | None:
     if path is None:
         return None
@@ -584,9 +511,8 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
     logger.info("Chuỗi luật mặc định: P=%.3f R=%.3f coverage=%.3f", cascade.precision,
                 cascade.recall, cascade.coverage_all)
     if not args.gold_labels:
-        logger.info("Lưu ý: trên nhãn bạc, recall của chuỗi luôn = 1 (luật %s định nghĩa nhãn "
-                    "bạc) và precision chỉ đại diện cho mục CÓ ghi ID; soát tay thêm các cặp "
-                    "khớp mờ của mục không ghi ID trước khi đổi ngưỡng.", ARXIV_RULE)
+        logger.info("Nhãn bạc do luật %s định nghĩa: recall của chuỗi luôn = 1, precision chỉ "
+                    "tính trên mục có ghi ID arXiv", ARXIV_RULE)
     for name, count in _rule_counts(scored, default_rules()).items():
         logger.info("  chuỗi mặc định gán bằng %-32s %d mục", name, count)
     logger.info("Đã ghi %s", args.out)
@@ -608,7 +534,7 @@ def _cmd_label(args: argparse.Namespace) -> int:
             logger.warning("%s: không có mục BibTeX, bỏ qua", paper.arxiv_id)
             continue
         out = args.out_dir / f"{to_folder_name(paper.arxiv_id)}.json"
-        if out.is_file() and json.loads(out.read_text(encoding="utf-8")).get("label_source") == "manual":
+        if out.is_file() and json.loads(out.read_text(encoding="utf-8")).get("label_source") == MANUAL:
             # Bài gán tay không được đưa qua gán tự động
             logger.warning("%s: đã có nhãn tay, không ghi đè", paper.arxiv_id)
             continue
@@ -685,7 +611,7 @@ def _cmd_audit(args: argparse.Namespace) -> int:
     logger.info("%d bài, %d ứng viên, %d không được gán (%.1f%%)", n_papers, n_cand, n_miss,
                 100 * n_miss / n_cand if n_cand else 0.0)
     logger.info("Gợi ý (tự động, theo mục giống nhất) trên %d dòng đã ghi: %s", len(rows), hints)
-    logger.info("Đã ghi %s: điền cột nguyen_nhan cho từng dòng rồi đếm tỉ lệ.", args.out)
+    logger.info("Đã ghi %s", args.out)
     return 0
 
 
@@ -694,9 +620,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("evaluate", "label", "audit"):
         p = sub.add_parser(name)
-        p.add_argument("--raw-root", type=Path, required=True, help="thư mục bài của M1")
+        p.add_argument("--raw-root", type=Path, default=DEFAULT_PAPERS_DIR,
+                       help=f"thư mục bài (mặc định: {DEFAULT_PAPERS_DIR.as_posix()})")
         p.add_argument("--processed-root", type=Path, default=None,
-                       help="thư mục đầu ra M2 (chứa <yymm-id>/refs.bib); bỏ trống = trích từ TeX")
+                       help="thư mục đầu ra M2 (chứa <yymm-id>/refs.bib); mặc định = --raw-root; "
+                            "bài không có refs.bib thì trích từ TeX")
         p.add_argument("--ids-file", type=Path, default=None, help="mỗi dòng một arXiv ID chuẩn")
         p.add_argument("--one-to-one", action="store_true",
                        help="mỗi ứng viên chỉ gán cho một mục (mục ưu tiên hơn thắng)")
@@ -712,14 +640,16 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--rules", nargs="*", default=None, help="mặc định = chuỗi luật mặc định")
     au.add_argument("--out", type=Path, default=Path("reports/auto_label_audit.csv"))
     lb = sub.choices["label"]
-    lb.add_argument("--out-dir", type=Path, default=Path("data/labels/m3_label_result"),
+    lb.add_argument("--out-dir", type=Path, default=DEFAULT_LABEL_OUT_DIR,
                     help="thư mục ghi file nhãn auto <yymm-id>.json, chung với nhãn tay "
-                         "(mặc định: data/labels/m3_label_result)")
+                         f"(mặc định: {DEFAULT_LABEL_OUT_DIR.as_posix()})")
     return ap
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.processed_root is None:
+        args.processed_root = args.raw_root  # refs.bib nằm ngay trong thư mục bài
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     return {"evaluate": _cmd_evaluate, "label": _cmd_label, "audit": _cmd_audit}[args.cmd](args)
 

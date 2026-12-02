@@ -1,27 +1,6 @@
-"""Interface chung cho các mô hình xếp hạng reference (Milestone 3), phiên bản 2.
+"""Hợp đồng chung của mô hình xếp hạng (``MatchingModel``, ``RankingBatch``) và hai mô hình tham chiếu.
 
-File này định nghĩa hợp đồng (contract) mà mọi mô hình phải tuân theo, kèm hai mô hình
-tham chiếu nhỏ: ``FeatureRankBaseline`` (Naive baseline theo F01, không huấn luyện) và
-``PointwiseClassifierModel`` (bọc LogisticRegression/GBM theo kiểu pointwise). Huấn
-luyện và ablation nằm ở ``train.py``; MRR@k, xuất ``predictions.parquet`` nằm ở
-``evaluate.py``; dựng đặc trưng nằm ở ``features.py``.
-
-Quy ước dữ liệu
----------------
-* Một query là một BibTeX entry; ứng viên là các reference của *cùng bài báo*.
-  Mỗi query có thể có 0 ứng viên (pool rỗng).
-* ``RankingBatch.X``: ``(n_pairs, n_features)``; các cặp của cùng query nằm liền nhau,
-  ``groups[q]`` là số ứng viên của query ``q``.
-* Nhãn ``y``: 0/1 theo cặp. Hàng toàn 0 nghĩa là entry không có reference đúng.
-  Hàng ``unresolved`` của bài auto không được đưa vào batch huấn luyện (mục 3.4).
-* Thứ tự cột feature cố định; lưu ở ``feature_names``.
-
-Quy ước đầu ra
---------------
-* ``rank`` luôn trả đúng ``k`` cột. Ô trống là ``PAD = -1`` và chỉ xuất hiện ở cuối hàng.
-* Chỉ số trả về là chỉ số *trong danh sách ứng viên của chính query đó* (dạng batch) hoặc
-  *chỉ số cột của tensor dense* (dạng dense).
-* ``rank_ids`` trả mảng ID (``None`` cho ô trống), sẵn sàng ghi ``cand_1..cand_5``.
+Mỗi query là một entry BibTeX, ứng viên là các reference của cùng bài; ``rank_ids`` trả top-k ID.
 """
 from __future__ import annotations
 
@@ -32,12 +11,12 @@ import tempfile
 import warnings
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from sklearn.base import clone
 from pathlib import Path
 from typing import Any, NamedTuple, Sequence
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
+from sklearn.base import clone
 
 __all__ = [
     "PAD",
@@ -247,7 +226,7 @@ class RankingBatch:
     def with_features_masked(
         self, queries: ArrayLike, columns: Sequence[int | str]
     ) -> "RankingBatch":
-        """Đặt NaN cho ``columns`` ở các query được chọn (che feature trùng luật, mục 3.5).
+        """Đặt NaN cho ``columns`` ở các query được chọn (che feature trùng luật).
 
         Chỉ nên áp dụng cho batch huấn luyện, không áp dụng khi đánh giá.
         """
@@ -443,10 +422,6 @@ def rank_groups(
     ``min_score``: loại ứng viên có điểm ``< min_score``; điểm NaN cũng bị loại vì
     không có điểm để so với ngưỡng. Lưu ý với MRR@k việc loại ứng viên không bao giờ
     làm điểm tăng, chỉ dùng khi cần độ chính xác thay vì thứ hạng.
-
-    Returns:
-        ``(idx, top)`` shape ``(n_queries, k)``. ``idx`` là chỉ số trong nhóm, ô trống là
-        ``PAD`` và chỉ ở cuối hàng; ``top`` là điểm tương ứng (ô trống là -inf).
     """
     if k < 1:
         raise ValueError("k phải lớn hơn hoặc bằng 1")
@@ -536,7 +511,7 @@ class MatchingModel(ABC):
 
     #: False cho mô hình luật không cần huấn luyện.
     requires_fit: bool = True
-    #: Số ô dương tối đa mỗi query khi fit (đề: tối đa một đáp án). None = không kiểm tra.
+    #: Số ô dương tối đa mỗi query khi fit (mỗi entry tối đa một đáp án). None = không kiểm tra.
     max_positives_per_query: int | None = 1
     #: Tên các cột feature theo đúng thứ tự (feature importance, poster).
     feature_names: tuple[str, ...] | None = None
@@ -555,7 +530,7 @@ class MatchingModel(ABC):
     ) -> "MatchingModel":
         """Huấn luyện từ ``RankingBatch`` hoặc từ ``(X, y, mask)`` dạng dense.
 
-        Chỉ đưa vào các hàng dùng để học (bỏ hàng unresolved, theo mục 3.5). Hàng không
+        Chỉ đưa vào các hàng dùng để học (bỏ hàng unresolved). Hàng không
         có ô thật nào bị bỏ khỏi ``groups`` truyền cho ``_fit``.
         """
         if isinstance(X, RankingBatch):
@@ -623,20 +598,7 @@ class MatchingModel(ABC):
         min_score: float | None = None,
         return_scores: bool = False,
     ):
-        """Top-k chỉ số ứng viên theo điểm giảm dần.
-
-        Args:
-            tie_break: ``"auto"`` (mặc định) = theo ID tăng dần nếu có ``candidate_ids``,
-                nếu không thì theo vị trí; ``"id"``; ``"position"``; hoặc mảng khóa
-                (nhỏ hơn thắng) cùng shape với điểm. Hòa cuối cùng: vị trí đứng trước thắng.
-            min_score: ngưỡng loại ứng viên (xem ``rank_groups``); chọn trên Valid.
-            return_scores: trả thêm mảng điểm cùng shape (ô trống là -inf).
-
-        Returns:
-            Dạng batch: ``(n_queries, k)`` chỉ số trong danh sách ứng viên của query.
-            Dạng dense: ``(k,)`` hoặc ``(n_queries, k)`` chỉ số cột của tensor.
-            Ô trống là ``PAD`` (chỉ ở cuối). Batch có ``candidate_ids`` được khử trùng ID.
-        """
+        """Top-k chỉ số ứng viên theo điểm giảm dần."""
         if k < 1:
             raise ValueError("k phải lớn hơn hoặc bằng 1")
         batch, layout = self._prepare(X, mask, feature_names)
@@ -663,8 +625,8 @@ class MatchingModel(ABC):
     ):
         """Top-k ID ứng viên ``(n_queries, k)``: sẵn sàng ghi ``cand_1..cand_k``.
 
-        Ô trống là ``None`` (null trong Parquet), không trùng ID, không có khoảng trống
-        (ràng buộc 6.1). Pool rỗng cho hàng toàn ``None``.
+        Ô trống là ``None`` (null trong Parquet), không trùng ID, không có khoảng trống.
+        Pool rỗng cho hàng toàn ``None``.
         """
         if not isinstance(batch, RankingBatch) or batch.candidate_ids is None:
             raise ValueError("rank_ids cần RankingBatch có candidate_ids")
@@ -789,7 +751,7 @@ class MatchingModel(ABC):
 
 # --------------------------------------------------------------------------- mô hình tham chiếu
 class FeatureRankBaseline(MatchingModel):
-    """Naive baseline (mục 2.2): xếp ứng viên theo một cột feature, không huấn luyện.
+    """Naive baseline: xếp ứng viên theo một cột feature, không huấn luyện.
 
     Mặc định ``title_lev_sim`` giảm dần, đúng tên trong ``features.FEATURE_NAMES``.
     Cặp có feature NaN xếp sau cùng; hòa điểm theo ``ref_arxiv_id`` tăng dần khi batch
@@ -856,7 +818,7 @@ class _NanMedianImputer:
 
 
 class PointwiseClassifierModel(MatchingModel):
-    """Bọc một estimator kiểu scikit-learn thành mô hình pointwise (mục 2.2).
+    """Bọc một estimator kiểu scikit-learn thành mô hình pointwise.
 
     * ``impute=True`` (Logistic Regression): điền median fit trên dữ liệu ``fit``, dùng
       lại cho Valid/Test; cờ missing đã là feature F12 nên không thêm cột.

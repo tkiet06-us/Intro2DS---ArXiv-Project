@@ -5,10 +5,9 @@ import math
 import numpy as np
 import pytest
 
-from src.m3_matching.features import (
+from src.m3_matching.modeling.features import (
+    _COMPOSITE_COLUMNS,
     COMPOSITE_WEIGHTS,
-     _COMPOSITE_COLUMNS,
-    columns_to_mask,
     FEATURE_NAMES,
     MISSING_FILL_VALUES,
     _dense_percentile_rank,
@@ -18,6 +17,7 @@ from src.m3_matching.features import (
     build_feature_matrix,
     build_features,
     char_ngrams,
+    columns_to_mask,
     composite_score_matrix,
     extract_arxiv_ids,
     fill_missing_features,

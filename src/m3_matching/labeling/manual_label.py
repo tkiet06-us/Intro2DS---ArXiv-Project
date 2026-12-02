@@ -1,4 +1,38 @@
-"""Gán nhãn TAY cho M3 (task P3-04): chọn bài, xuất phiếu Excel, kiểm tra và nhập lại thành JSON.
+"""Gán nhãn tay: chọn bài, xuất phiếu Excel, kiểm tra phiếu và nhập lại thành file nhãn JSON.
+
+Hướng dẫn các lệnh nằm ở ``CLI_HELP`` (hiện khi chạy ``--help``).
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import logging
+import math
+import os
+import random
+import re
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Sequence
+
+import numpy as np
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.worksheet.datavalidation import DataValidation
+
+from src.common.ids import from_folder_name, to_folder_name
+from src.m3_matching.data.corpus import PaperRecord, load_paper
+from src.m3_matching.data.labels import MANUAL, MATCHED, NO_MATCH
+from src.m3_matching.labeling.auto_label import score_paper
+from src.m3_matching.paths import DEFAULT_LABEL_OUT_DIR, DEFAULT_PAPERS_DIR
+
+logger = logging.getLogger(__name__)
+
+CLI_HELP = """Gán nhãn TAY cho M3 (task P3-04): chọn bài, xuất phiếu Excel, kiểm tra và nhập lại thành JSON.
 
 Người điều phối chạy script này; các thành viên chỉ mở phiếu ``.xlsx`` và điền cột ``answer``.
 Quy trình đầy đủ nằm trong tài liệu "Hướng dẫn gán nhãn thủ công – Milestone 3".
@@ -16,7 +50,7 @@ Các lệnh (chạy từ thư mục gốc repo):
     agree     : (tùy chọn, cần ``select --cross``) so hai người cùng gán một bài
     repair    : sửa danh sách thả xuống của phiếu tạo bởi bản cũ
 
-Quy ước nhãn (theo phản hồi của giảng viên, 28/11/2026):
+Quy ước nhãn:
     - Một NHÃN là một cặp (entry BibTeX, reference) khớp nhau. Entry không khớp reference nào
       KHÔNG phải nhãn và không phải mẫu hợp lệ: không tính quota, không dùng để train, không vào
       |Q| của MRR@5 (Valid/Test).
@@ -44,35 +78,6 @@ của phiếu; chỉ record ``matched`` là nhãn)::
                  "note": ""}]}
 """
 
-from __future__ import annotations
-
-import argparse
-import csv
-import json
-import logging
-import math
-import os
-import random
-import re
-import sys
-from collections import defaultdict
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Sequence
-
-import numpy as np
-from openpyxl import Workbook, load_workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.worksheet.datavalidation import DataValidation
-
-from src.common.ids import from_folder_name, to_folder_name
-from src.m3_matching.auto_label import score_paper
-from src.m3_matching.corpus import PaperRecord, load_paper
-
-logger = logging.getLogger(__name__)
-
-MATCHED = "matched"
-NO_MATCH = "no_match_confirmed"  # người gán chọn NONE: không phải nhãn, chỉ để đo luật auto
 NONE_CHOICE = "NONE | không khớp hoặc không chắc (không tính)"
 SHEET_LABEL = "nhan"
 SHEET_CANDS = "ung_vien"
@@ -80,16 +85,13 @@ SHEET_INFO = "thong_tin"
 LABEL_HEADER = ["#", "citation_key", "title", "authors", "year", "journal", "doi_url",
                 "goi_y_1", "goi_y_2", "goi_y_3", "answer", "note"]
 ROLES = ("main", "cross")  # bài gán tay chính thức / bài chéo (đo đồng thuận)
-MIN_PAIRS_PER_PAPER = 20  # đề + giảng viên: mỗi bài gán tay >= 20 CẶP khớp
+MIN_PAIRS_PER_PAPER = 20  # mỗi bài gán tay >= 20 CẶP khớp
 MIN_PAIRS_PER_MEMBER = 100  # >= 100 cặp khớp mỗi thành viên
 MIN_PAPERS_PER_MEMBER = 5  # >= 5 bài đạt mỗi thành viên
 ARXIV_RE = re.compile(r"(\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/\d{7})")
 ASSIGN_FIELDS = ["arxiv_id", "member", "role", "n_entries", "n_candidates", "title"]
 
 
-# =============================================================================
-# Đọc dữ liệu
-# =============================================================================
 def _read_title(paper_dir: Path) -> str:
     """Tên bài từ ``metadata.json``; rỗng nếu thiếu."""
     path = paper_dir / "metadata.json"
@@ -112,9 +114,6 @@ def _choice(cand_id: str, title: str | None) -> str:
     return f"{cand_id} | {short[:90]}"
 
 
-# =============================================================================
-# select: chọn bài và phân công
-# =============================================================================
 #: Một dải ID: (đầu, cuối), mỗi đầu là (yymm, số thứ tự); hai đầu đều tính.
 IdRange = tuple[tuple[int, int], tuple[int, int]]
 _NEW_ID_RE = re.compile(r"(\d{4})\.(\d{4,5})")
@@ -127,11 +126,7 @@ def _id_key(arxiv_id: str) -> tuple[int, int] | None:
 
 
 def parse_range(text: str) -> IdRange:
-    """Đọc dải ``"2502.18235-2503.01913"``; dải được phép đi qua hai tháng (dải của Nhi).
-
-    Raises:
-        ValueError: Sai định dạng hoặc đầu > cuối.
-    """
+    """Đọc dải ``"2502.18235-2503.01913"``; dải được phép đi qua hai tháng (dải của Nhi)."""
     parts = [p.strip() for p in str(text).split("-")]
     keys = [_id_key(p) for p in parts] if len(parts) == 2 else [None]
     if None in keys:
@@ -148,7 +143,7 @@ def in_range(arxiv_id: str, id_range: IdRange) -> bool:
 
 
 def load_member_ranges(config_path: Path) -> dict[str, IdRange]:
-    """Đọc ``m3_labeling.members`` trong ``configs/config.yaml`` (dải ID cá nhân, README mục 4)."""
+    """Đọc ``m3_labeling.members`` trong ``configs/config.yaml`` (dải ID cá nhân)."""
     import yaml  # chỉ cần khi chọn bài theo dải
 
     if not config_path.is_file():
@@ -177,11 +172,7 @@ def _pick_eligible(
     dirs: Sequence[Path], root: Path, need: int, *, min_entries: int, max_entries: int,
     min_candidates: int, scan: int | None,
 ) -> tuple[list[tuple[PaperRecord, str]], int]:
-    """Duyệt ``dirs`` theo thứ tự (đã xáo), lấy ``need`` bài đủ điều kiện đầu tiên.
-
-    Returns:
-        (danh sách (bài, tên bài), số bài đã xét).
-    """
+    """Duyệt ``dirs`` theo thứ tự (đã xáo), lấy ``need`` bài đủ điều kiện đầu tiên."""
     picked: list[tuple[PaperRecord, str]] = []
     n_checked = 0
     if need <= 0:
@@ -219,14 +210,11 @@ def select_papers(
     bài "chéo" = bài chính đầu tiên của người kế tiếp.
 
     Có ``ranges`` thì bài của mỗi người chỉ lấy trong dải ID cá nhân của người đó (dải đã
-    crawl ở M1, README mục 4); ``scan`` khi đó tính riêng cho từng người.
+    crawl ở M1); ``scan`` khi đó tính riêng cho từng người.
 
     ``keep`` (thành viên -> các arXiv ID theo thứ tự ưu tiên) là các bài đã giao trước đó: bài
     nào vẫn đạt điều kiện (và nằm trong dải) thì được giữ, để không mất phần đã gán; chỗ còn
     thiếu mới chọn bài mới.
-
-    Returns:
-        Danh sách dòng assignment (dict theo ``ASSIGN_FIELDS``).
     """
     # Chỉ đọc TÊN thư mục một lần (không stat từng bài), lọc theo dải bằng tên, xáo ngẫu nhiên;
     # file của bài chỉ được mở khi tới lượt xét trong _pick_eligible (dừng ngay khi đủ bài).
@@ -236,7 +224,6 @@ def select_papers(
     k = per_member
     crit = dict(min_entries=min_entries, max_entries=max_entries, min_candidates=min_candidates)
     keep = keep or {}
-    hint = "Nới --min-entries/--max-entries/--min-candidates hoặc tăng --scan."
     if ranges:
         missing = [m for m in members if m not in ranges]
         if missing:
@@ -264,7 +251,7 @@ def select_papers(
         logger.info("%-8s giữ %d bài cũ, chọn mới %d (đã mở %d/%d bài trong dải)",
                     m, len(kept), len(new), n_checked, len(pool))
         if len(kept) + len(new) < k:
-            raise SystemExit(f"{m}: chỉ có {len(kept) + len(new)} bài đủ điều kiện (cần {k}). {hint}")
+            raise SystemExit(f"{m}: chỉ có {len(kept) + len(new)} bài đủ điều kiện (cần {k})")
         by_member[m] = kept + new
 
     rows: list[dict] = []
@@ -301,9 +288,6 @@ def read_assignment(path: Path) -> list[dict]:
     return rows
 
 
-# =============================================================================
-# export: tạo phiếu Excel
-# =============================================================================
 def _suggestions(paper: PaperRecord, k: int = 3) -> list[list[str]]:
     """Top-k ứng viên gợi ý cho mỗi entry: trùng arXiv ID trước, rồi theo độ giống tiêu đề.
 
@@ -425,9 +409,6 @@ def find_sheet(sheets_dir: Path, member: str, arxiv_id: str) -> Path | None:
     return None
 
 
-# =============================================================================
-# Đọc phiếu đã điền + kiểm tra
-# =============================================================================
 @dataclass
 class SheetResult:
     """Kết quả đọc một phiếu: các cặp khớp (= nhãn), số dòng NONE/trống, và lỗi."""
@@ -447,11 +428,7 @@ class SheetResult:
 
 
 def parse_answer(text: str) -> tuple[str, str | None]:
-    """Đổi giá trị ô ``answer`` thành (loại, arXiv ID).
-
-    Returns:
-        ("blank", None) | ("none", None) | ("id", "<ID chuẩn>") | ("bad", None).
-    """
+    """Đổi giá trị ô ``answer`` thành (loại, arXiv ID)."""
     t = (text or "").strip()
     t = re.sub(r"^\[[^\]]*\]\s*", "", t)  # copy nguyên từ cột gợi ý: bỏ "[0.97] " / "[ID trùng] "
     if not t:
@@ -486,7 +463,7 @@ def read_sheet(path: Path, paper: PaperRecord, member: str, role: str) -> SheetR
         i_key, i_ans = header.index("citation_key"), header.index("answer")
         i_note = header.index("note")
     except ValueError:
-        res.errors.append("thiếu cột citation_key/answer/note (có ai đổi tiêu đề cột?)")
+        res.errors.append("thiếu cột citation_key/answer/note")
         return res
 
     pool = {c.ref_arxiv_id for c in paper.candidates}
@@ -506,7 +483,7 @@ def read_sheet(path: Path, paper: PaperRecord, member: str, role: str) -> SheetR
             continue
         seen.add(key)
         if key not in keys:
-            res.errors.append(f"{where}: không còn trong refs.bib (M2 bị chạy lại?)")
+            res.errors.append(f"{where}: không còn trong refs.bib")
             continue
         kind, cid = parse_answer(str(r[i_ans] or ""))
         note = str(r[i_note] or "").strip() if i_note < len(r) else ""
@@ -534,10 +511,10 @@ def read_sheet(path: Path, paper: PaperRecord, member: str, role: str) -> SheetR
             res.records.append(rec)
     missing = keys - seen
     if missing:
-        res.errors.append(f"phiếu thiếu {len(missing)} entry của refs.bib (bị xóa dòng?)")
+        res.errors.append(f"phiếu thiếu {len(missing)} entry của refs.bib")
     for cid, ks in used.items():
         if len(ks) > 1:
-            res.warnings.append(f"{cid} được gán cho {len(ks)} entry: {', '.join(ks)} (trùng thật?)")
+            res.warnings.append(f"{cid} được gán cho {len(ks)} entry: {', '.join(ks)}")
     unmatched = len({c.ref_arxiv_id for c in paper.candidates} - set(used))
     if len(res.labels) < MIN_PAIRS_PER_PAPER:
         res.warnings.append(f"mới có {len(res.labels)} cặp khớp (cần >= {MIN_PAIRS_PER_PAPER}); "
@@ -560,15 +537,11 @@ def collect(assignment: list[dict], root: Path, sheets_dir: Path) -> list[SheetR
     return results
 
 
-# =============================================================================
-# Các lệnh
-# =============================================================================
 def _cmd_select(args: argparse.Namespace) -> int:
     old_rows: list[dict] = []
     if args.out.exists():
         if not (args.force or args.keep_existing):
-            raise SystemExit(f"{args.out} đã có; dùng --keep-existing (giữ bài cũ còn đạt) "
-                             "hoặc --force (chọn lại từ đầu)")
+            raise SystemExit(f"{args.out} đã tồn tại, chưa có --keep-existing hoặc --force")
         old_rows = read_assignment(args.out)
         backup = args.out.with_name(args.out.stem + "_cu.csv")
         write_assignment(old_rows, backup)
@@ -582,7 +555,7 @@ def _cmd_select(args: argparse.Namespace) -> int:
     ranges = {} if args.no_ranges else load_member_ranges(args.config)
     members = args.members or list(ranges)
     if not members:
-        raise SystemExit("Không có thành viên: khai báo m3_labeling.members trong config hoặc dùng --members")
+        raise SystemExit("Không có thành viên: thiếu m3_labeling.members trong config và --members")
     if not ranges:
         logger.warning("Không dùng dải ID cá nhân: bài được chọn từ toàn bộ kho")
     auto_ids: set[str] = set()
@@ -667,7 +640,7 @@ def _print_status(results: list[SheetResult], assignment: list[dict]) -> bool:
             ok = False
         for w in r.warnings:
             print(f"  CHÚ Ý {r.member}/{to_folder_name(r.arxiv_id)}: {w}")
-    print("(bài đạt = không lỗi và >= 20 cặp khớp; chỉ cặp khớp mới là nhãn, NONE/trống không tính)")
+    print("(bài đạt = không lỗi và >= 20 cặp khớp)")
     print("=> ĐỦ quota, không lỗi" if ok else
           f"=> CHƯA ĐẠT (mỗi người cần >= {MIN_PAPERS_PER_MEMBER} bài đạt và >= {MIN_PAIRS_PER_MEMBER} cặp khớp)")
     return ok
@@ -724,7 +697,7 @@ def _cmd_agree(args: argparse.Namespace) -> int:
         w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
         w.writerows(rows_out)
-    print(f"{len(rows_out)} chỗ bất đồng -> {args.out} (họp chốt, người gán chính sửa phiếu)")
+    print(f"{len(rows_out)} chỗ bất đồng -> {args.out}")
     return 0
 
 
@@ -733,7 +706,7 @@ def _cmd_import(args: argparse.Namespace) -> int:
     results = collect(assignment, args.root, args.sheets)
     ok = _print_status(results, assignment)
     if not ok and not args.allow_partial:
-        print("Chưa nhập: sửa hết lỗi/đủ quota trước, hoặc thêm --allow-partial để nhập các bài đã đạt.")
+        print("Chưa nhập: còn lỗi hoặc chưa đủ quota")
         return 1
     args.out_dir.mkdir(parents=True, exist_ok=True)
     n = n_matched = n_no_match = 0
@@ -743,25 +716,25 @@ def _cmd_import(args: argparse.Namespace) -> int:
         path = args.out_dir / f"{to_folder_name(r.arxiv_id)}.json"
         if path.exists():
             old = json.loads(path.read_text(encoding="utf-8"))
-            if old.get("label_source") != "manual":  # không đè nhãn auto bằng nhầm lẫn
-                print(f"  BỎ QUA {path}: đang là nhãn {old.get('label_source')}, xóa tay nếu chắc chắn")
+            if old.get("label_source") != MANUAL:  # không đè nhãn auto bằng nhầm lẫn
+                print(f"  BỎ QUA {path}: đang là nhãn {old.get('label_source')}")
                 continue
         # Ghi cả matched lẫn no_match_confirmed (NONE); quota ở trên chỉ đếm matched.
-        doc = {"arxiv_id": r.arxiv_id, "label_source": "manual", "labels": r.records}
+        doc = {"arxiv_id": r.arxiv_id, "label_source": MANUAL, "labels": r.records}
         path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
         n += 1
         n_matched += len(r.labels)
         n_no_match += len(r.records) - len(r.labels)
-    print(f"Đã ghi {n} file nhãn tay vào {args.out_dir}: {n_matched} cặp matched (nhãn), "
-          f"{n_no_match} entry no_match_confirmed (chỉ để đo luật auto, không train/đánh giá)")
+    print(f"Đã ghi {n} file nhãn tay vào {args.out_dir}: {n_matched} cặp matched, "
+          f"{n_no_match} entry no_match_confirmed")
     return 0
 
 
 def _cmd_auto_pool(args: argparse.Namespace) -> int:
     """Chọn bài cho gán TỰ ĐỘNG: ``fraction`` số bài chưa gán tay trong dải của từng người.
 
-    Theo giảng viên: tỉ lệ tính theo số bài, trên phần bài chưa gán tay của mỗi thành viên;
-    bài đã gán tay không được đưa qua gán tự động. Mọi bài đã có trong assignment (chính, dự
+    Tỉ lệ tính theo số bài, trên phần bài chưa gán tay của mỗi thành viên; bài đã gán tay
+    không được đưa qua gán tự động. Mọi bài đã có trong assignment (chính, dự
     phòng) đều bị loại. Chỉ lấy bài có ``refs.bib`` không rỗng và ``references.json`` có ít nhất
     một ứng viên, vì bài không thể có cặp khớp thì không tạo ra nhãn nào.
     """
@@ -813,8 +786,6 @@ def _cmd_auto_pool(args: argparse.Namespace) -> int:
         w.writeheader()
         w.writerows(summary)
     logger.info("Đã ghi %d ID vào %s (tóm tắt: %s)", len(picked_all), args.out, args.out.with_suffix(".csv"))
-    logger.info("Tiếp theo: python -m src.m3_matching.auto_label label --raw-root %s --processed-root %s "
-                "--ids-file %s --one-to-one", args.root, args.root, args.out)
     return 0
 
 
@@ -838,23 +809,24 @@ def _cmd_repair(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p = argparse.ArgumentParser(description=CLI_HELP, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--root", type=Path, required=True,
-                        help="thư mục chứa các thư mục bài <yymm-id>/ (refs.bib, references.json, metadata.json)")
+        sp.add_argument("--root", type=Path, default=DEFAULT_PAPERS_DIR,
+                        help="thư mục chứa các thư mục bài <yymm-id>/ (refs.bib, references.json, metadata.json); "
+                             f"mặc định: {DEFAULT_PAPERS_DIR.as_posix()}")
 
     sp = sub.add_parser("select", help="chọn bài và phân công")
     common(sp)
     sp.add_argument("--members", nargs="+", default=None,
                     help="chỉ chọn cho những người này; mặc định = mọi người trong config")
     sp.add_argument("--config", type=Path, default=Path("configs/config.yaml"),
-                    help="đọc dải ID cá nhân ở m3_labeling.members (README mục 4)")
+                    help="đọc dải ID cá nhân ở m3_labeling.members")
     sp.add_argument("--no-ranges", action="store_true",
                     help="bỏ qua dải ID, chọn từ toàn bộ kho (khi đó phải có --members)")
     sp.add_argument("--per-member", type=int, default=5,
-                    help="số bài gán tay chính thức mỗi người (đề: >= 5)")
+                    help="số bài gán tay chính thức mỗi người")
     sp.add_argument("--cross", action="store_true",
                     help="(tùy chọn) thêm 1 bài chéo/người để đo đồng thuận bằng lệnh agree")
     sp.add_argument("--min-entries", type=int, default=25)
@@ -903,9 +875,9 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "agree":
             sp.add_argument("--out", type=Path, default=Path("data/labels/manual/bat_dong.csv"))
         if name == "import":
-            sp.add_argument("--out-dir", type=Path, default=Path("data/labels/m3_label_result"),
+            sp.add_argument("--out-dir", type=Path, default=DEFAULT_LABEL_OUT_DIR,
                             help="thư mục ghi file nhãn tay <yymm-id>.json "
-                                 "(mặc định: data/labels/m3_label_result)")
+                                 f"(mặc định: {DEFAULT_LABEL_OUT_DIR.as_posix()})")
             sp.add_argument("--allow-partial", action="store_true")
         sp.set_defaults(func=func)
     return p

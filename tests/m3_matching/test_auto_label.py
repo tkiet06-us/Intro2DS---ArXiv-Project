@@ -5,9 +5,9 @@ import math
 
 import pytest
 
-from src.m3_matching import auto_label as A
-from src.m3_matching import corpus as C
-from src.m3_matching.features import extract_arxiv_ids
+from src.m3_matching.data import corpus as C
+from src.m3_matching.labeling import auto_label as A
+from src.m3_matching.modeling.features import extract_arxiv_ids
 from src.schemas import Bibtex, Reference
 
 PAPER = "2410.13025"

@@ -12,9 +12,9 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent))
 import synth as S  # noqa: E402
 
-from src.m3_matching import evaluate as E  # noqa: E402
-from src.m3_matching import features as F  # noqa: E402
-from src.m3_matching import train as T  # noqa: E402
+from src.m3_matching import evaluation as E  # noqa: E402
+from src.m3_matching.modeling import features as F  # noqa: E402
+from src.m3_matching.pipeline import train as T  # noqa: E402
 
 MEMBERS = 2
 
@@ -476,4 +476,4 @@ def test_feature_tensor_cache_is_content_addressed(tmp_path):
     ps[0].entries[0] = copy.copy(ps[0].entries[0])
     ps[0].entries[0].title = "completely different title here"
     T.build_tensors(ps[:1], cache_dir=tmp_path)                # nội dung đổi -> không dùng cache cũ
-    assert len(list(tmp_path.glob("*.npy"))) == 4
+    assert len(list(tmp_path.glob("*.npy"))) == 4

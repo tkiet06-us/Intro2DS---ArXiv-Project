@@ -1,26 +1,7 @@
-"""P2-06 (Owner: Kiệt & Bảo) – Tiền xử lý văn bản và đặc trưng cho cặp (BibTeX, ứng viên).
+"""Tiền xử lý văn bản và 17 đặc trưng cho mỗi cặp (mục BibTeX, reference ứng viên) của một bài.
 
-Bài toán (M3): với mỗi mục BibTeX của một bài báo, xếp hạng các reference arXiv của CHÍNH bài
-đó. Mỗi cặp (mục BibTeX, ứng viên) được biến thành một vector số (xem FEATURE_NAMES).
-
-Cách dùng:
-    tensor = build_feature_matrix(entries, candidates)  # shape (m, n, len(FEATURE_NAMES))
-    tensor[i, j] là vector đặc trưng của cặp (entries[i], candidates[j]).
-
-Quy ước thiếu dữ liệu (hai tầng; riêng ba cột composite_* thì tự xử lý NaN ngay khi tính, không chờ tầng 2):
-    1. Khi TÍNH feature: feature so sánh hai phía mà thiếu đầu vào thì trả NaN, KHÔNG trả 0.
-       Giá trị 0 chỉ dành cho "có dữ liệu nhưng không giống". Các cờ has_* luôn là 0/1. Tầng
-       này cần giữ NaN vì composite_score dựa vào NaN để bỏ tín hiệu thiếu và chia lại trọng số.
-    2. Sau khi tính xong (kể cả ba cột composite_*): fill_missing_features điền NaN bằng giá trị
-       CÓ Ý NGHĨA theo từng feature (bảng MISSING_FILL_VALUES), ví dụ "không rõ năm" -> year_diff
-       trung tính 0.5 chứ không phải 0 (0 nghĩa là trùng năm). Bật bằng build_feature_matrix(...,
-       fill_missing=True); mô hình nhận tensor này không cần imputer nữa.
-
-Tham khảo:
-    - Levenshtein: "Binary codes capable of correcting deletions, insertions and reversals",
-      1966. Dùng thư viện rapidfuzz (https://github.com/rapidfuzz/RapidFuzz).
-    - TF-IDF: scikit-learn TfidfVectorizer
-      (https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html).
+``build_feature_matrix`` trả tensor ``(m, n, 17)``; thiếu dữ liệu để NaN, ``fill_missing_features``
+điền theo ý nghĩa từng đặc trưng (``MISSING_FILL_VALUES``).
 """
 
 from __future__ import annotations
@@ -54,26 +35,15 @@ FEATURE_NAMES: tuple[str, ...] = (
     "has_year",  # cả hai bên đều có năm
     # Ba feature "ngữ cảnh" so sánh một cặp với các cặp khác trong cùng bài; chỉ tính được ở
     # build_feature_matrix (single-pair build_features để NaN). Điểm gốc: composite_score.
-    # Theo spec của Kiệt, ở build_feature_matrix ba cột này KHÔNG bao giờ NaN: thiếu tiêu đề
+    # Ở build_feature_matrix ba cột này KHÔNG bao giờ NaN: thiếu tiêu đề
     # thì hạng = 1.0 (tệ nhất), margin = 0.0 (trung tính); pool chỉ có 1 phần tử thì hạng = 0.0.
     "composite_rank_in_pool",  # hạng phân vị theo HÀNG: 0 = ref khớp nhất với entry, 1 = tệ nhất
     "composite_margin",  # điểm - điểm cao nhất của các ref còn lại cùng hàng (>0 nếu đứng nhất)
     "composite_col_rank_in_paper",  # hạng phân vị theo CỘT: 0 = entry khớp nhất với ref này
 )
 
-# Trọng số của composite_score (tổng = 1). Chỉ gồm các tín hiệu ĐÃ có trong FEATURE_NAMES.
-# Thiếu tín hiệu nào (NaN) thì bỏ nó và chia lại cho tổng trọng số còn lại (xem
-# composite_score_matrix).
-#
-# Nguồn gốc: giá trị ban đầu chọn theo heuristic (title là tín hiệu mạnh nhất sau ID,
-# author trung bình, year yếu). CHƯA tune bằng ablation — sẽ kiểm chứng trên Train/Valid
-# ở P4-01/P4-04 với 4 cấu hình:
-#   A. Có composite_*, trọng số hiện tại (0.35/0.25/0.15/0.10/0.10/0.05)
-#   B. Có composite_*, trọng số đều (1/6 mỗi tín hiệu)
-#   C. KHÔNG có composite_* (bỏ 3 cột, model chỉ học từ F01–F15)
-#   D. Có composite_*, trọng số hiện tại nhưng trên bài manual only (đối chứng)
-# Chọn cấu hình cuối bằng MRR@5 trên Valid (manual, ưu tiên) trước khi báo cáo Test.
-# KHÔNG chọn bằng Test.
+# Trọng số của composite_score (tổng = 1), chọn theo heuristic: tiêu đề mạnh nhất, tác giả
+# trung bình, năm yếu. Tín hiệu NaN bị bỏ và trọng số được chia lại (composite_score_matrix).
 COMPOSITE_WEIGHTS: dict[str, float] = {
     "title_lev_sim": 0.35,
     "title_tfidf_cos": 0.25,
@@ -110,7 +80,7 @@ MISSING_FILL_VALUES: dict[str, float] = {
     "has_title": 0.0,
     "has_authors": 0.0,
     "has_year": 0.0,
-    # Ba cột ngữ cảnh: build_feature_matrix đã tự xử lý thiếu theo spec của Kiệt nên không còn NaN;
+    # Ba cột ngữ cảnh: build_feature_matrix đã tự xử lý thiếu nên không còn NaN;
     # giá trị dưới đây chỉ dùng cho đường single-pair build_features (không có ma trận để xếp
     # hạng). Cùng quy ước: không tính được điểm -> hạng 1.0 (tệ nhất), margin 0.0 (trung tính).
     "composite_rank_in_pool": 1.0,
@@ -179,14 +149,7 @@ ET_AL_NAMES = frozenset({"et al", "al", "others"})
 
 # --------------------------------------------------------------------------- tiền xử lý
 def ascii_fold(text: str) -> str:
-    """Chữ thường, đổi mã dấu LaTeX và ký tự có dấu về ASCII.
-
-    Args:
-        text: Chuỗi thô, ví dụ r'M{\\"u}ller' hoặc "Müller".
-
-    Returns:
-        Chuỗi chữ thường, không dấu: "m{uller}" cho ví dụ đầu (ngoặc nhọn do preprocess bỏ).
-    """
+    """Chữ thường, đổi mã dấu LaTeX và ký tự có dấu về ASCII."""
     text = text.lower()
     text = LATEX_DOTLESS_PATTERN.sub(r"\1", text)
     text = LATEX_ACCENT_PATTERN.sub(r"\1", text)
@@ -198,15 +161,7 @@ def ascii_fold(text: str) -> str:
 
 
 def preprocess(text: str | None, remove_stopwords: bool = False) -> str:
-    """Làm sạch chuỗi để so sánh: bỏ LaTeX, bỏ dấu, chữ thường, bỏ dấu câu, gộp khoảng trắng.
-
-    Args:
-        text: Chuỗi thô (có thể None).
-        remove_stopwords: True để bỏ các từ như "the", "of" (nên thử cả hai và so sánh).
-
-    Returns:
-        Chuỗi đã làm sạch; chuỗi rỗng nếu đầu vào rỗng/None.
-    """
+    """Làm sạch chuỗi để so sánh: bỏ LaTeX, bỏ dấu, chữ thường, bỏ dấu câu, gộp khoảng trắng."""
     if not text:
         return ""
     text = ascii_fold(text)
@@ -221,14 +176,7 @@ def preprocess(text: str | None, remove_stopwords: bool = False) -> str:
 
 
 def parse_year(raw: str | None) -> int | None:
-    """Lấy năm đầu tiên trong chuỗi, ví dụ "2017-06-12" -> 2017.
-
-    Args:
-        raw: Chuỗi ngày/năm (có thể None).
-
-    Returns:
-        Năm, hoặc None nếu không tìm thấy.
-    """
+    """Lấy năm đầu tiên trong chuỗi, ví dụ "2017-06-12" -> 2017."""
     if not raw:
         return None
     # Loại bỏ arXiv ID trước (có thể có version suffix) để "1806.01234" không bị
@@ -239,14 +187,7 @@ def parse_year(raw: str | None) -> int | None:
 
 
 def extract_arxiv_ids(text: str | None) -> set[str]:
-    """Lấy mọi arXiv ID trong một chuỗi, viết thường và đã bỏ hậu tố version.
-
-    Args:
-        text: Chuỗi bất kỳ (url, journal, chuỗi \\bibitem thô...).
-
-    Returns:
-        Tập ID, ví dụ {"2310.12345", "solv-int/9901001"}; rỗng nếu không có.
-    """
+    """Lấy mọi arXiv ID trong một chuỗi, viết thường và đã bỏ hậu tố version."""
     if not text:
         return set()
     found = (m.group(0).lower() for m in ARXIV_ID_PATTERN.finditer(text))
@@ -277,12 +218,6 @@ def author_key(name: str) -> tuple[str, str] | None:
     "Kaiming He", "He, K." và "K. He" đều cho ("he", "k"). Họ là từ cuối của phần họ để
     "van der Waals, J." và "J. van der Waals" cùng cho ("waals", "j"). Giới hạn: tên viết
     kiểu "He Kaiming" (họ trước, không dấu phẩy) sẽ bị đọc ngược.
-
-    Args:
-        name: Tên tác giả ở bất kỳ dạng phổ biến nào.
-
-    Returns:
-        (họ, chữ đầu của tên; "" nếu không có), hoặc None với "et al."/"others"/rỗng.
     """
     folded = ascii_fold(name).replace("{", "").replace("}", "")  # M{\"u}ller -> muller
     folded = NON_NAME_PATTERN.sub(" ", folded)
@@ -368,12 +303,6 @@ def _normalize_arxiv_id(raw: str | None) -> str:
 
     Dùng cùng logic với phía entry (`extract_arxiv_ids`) để hai bên so sánh được với nhau.
     Chuỗi không nhận ra là ID hợp lệ thì chỉ hạ chữ thường và strip version (fallback).
-
-    Args:
-        raw: ID thô từ S2, ví dụ "1706.03762v5", "arXiv:1706.03762", "hep-th/9901001".
-
-    Returns:
-        ID canonical, ví dụ "1706.03762", "hep-th/9901001"; rỗng nếu raw rỗng/None.
     """
     ids = extract_arxiv_ids(raw)
     if ids:
@@ -469,16 +398,6 @@ def build_features(
 
     TF-IDF cần cả tập ứng viên của bài để tính idf nên không tính được cho một cặp riêng lẻ;
     dùng build_feature_matrix để có đủ cột, hoặc truyền sẵn giá trị vào `tfidf_cosine`.
-
-    Args:
-        entry: Mục BibTeX (đã chuẩn hóa ở M2).
-        candidate: Reference arXiv của cùng bài báo (từ M1).
-        tfidf_cosine: Giá trị cosine TF-IDF đã tính sẵn (mặc định NaN = chưa tính).
-        raw_text: Chuỗi \\bibitem gốc của mục (tùy chọn); dùng để tìm ID arXiv và năm.
-
-    Returns:
-        Danh sách số thực, đúng thứ tự FEATURE_NAMES. Feature thiếu đầu vào là NaN (cờ has_*
-        vẫn là 0/1), không ném lỗi. Ba cột composite_* luôn NaN vì cần cả ma trận của bài.
     """
     prepared_entry = _prepare_entry(entry, raw_text)
     return _pair_vector(prepared_entry, _prepare_candidate(candidate), tfidf_cosine)
@@ -489,14 +408,6 @@ def tfidf_cosine_matrix(entry_titles: list[str], candidate_titles: list[str]) ->
 
     idf chỉ học trên tiêu đề ứng viên của chính bài đó (không dùng Valid/Test của bài khác nên
     không rò rỉ dữ liệu): từ càng hiếm trong "thư viện" ứng viên thì càng có trọng số cao.
-
-    Args:
-        entry_titles: Tiêu đề đã làm sạch của các mục BibTeX.
-        candidate_titles: Tiêu đề đã làm sạch của các ứng viên.
-
-    Returns:
-        Mảng (len(entry_titles), len(candidate_titles)). Ô nào có tiêu đề rỗng ở một trong hai
-        bên là NaN; toàn NaN nếu không ứng viên nào có tiêu đề.
     """
     shape = (len(entry_titles), len(candidate_titles))
     nan_matrix = np.full(shape, NAN)
@@ -516,9 +427,8 @@ def tfidf_cosine_matrix(entry_titles: list[str], candidate_titles: list[str]) ->
     result[:, [not title for title in candidate_titles]] = NAN
     return result
 
-# Ba cột composite_* được tính từ COMPOSITE_WEIGHTS. Khi che feature trùng luật
-# (ml_design.md mục 3.5), che một tín hiệu gốc của composite là chưa đủ — phải che cả
-# ba cột composite_* nếu không model vẫn đọc lại luật qua hạng/margin.
+# Ba cột composite_* được tính từ COMPOSITE_WEIGHTS: khi che một tín hiệu gốc của composite
+# thì che cả ba cột, nếu không mô hình vẫn đọc lại luật qua hạng/margin.
 _COMPOSITE_COLUMNS: tuple[str, ...] = (
     "composite_rank_in_pool",
     "composite_margin",
@@ -527,17 +437,7 @@ _COMPOSITE_COLUMNS: tuple[str, ...] = (
 
 
 def columns_to_mask(rule_features: list[str]) -> list[str]:
-    """Cột cần che khi huấn luyện, nếu luật gán nhãn tự động dùng ``rule_features``.
-
-    Args:
-        rule_features: Tên các feature mà luật auto dùng (ví dụ ["title_lev_sim"]).
-
-    Returns:
-        Danh sách feature cần che, đã gồm các cột composite_* liên quan. Không trùng phần tử.
-
-    Raises:
-        KeyError: Khi một tên không có trong FEATURE_NAMES (thường do gõ sai).
-    """
+    """Cột cần che khi huấn luyện, nếu luật gán nhãn tự động dùng ``rule_features``."""
     unknown = [name for name in rule_features if name not in FEATURE_NAMES]
     if unknown:
         raise KeyError(f"feature không tồn tại: {unknown}")
@@ -553,12 +453,6 @@ def composite_score_matrix(tensor: np.ndarray) -> np.ndarray:
     S là trung bình có trọng số (COMPOSITE_WEIGHTS) của các tín hiệu còn dùng được; tín hiệu
     NaN bị bỏ và trọng số được chia lại, để một cặp thiếu tác giả/năm không bị "phạt" chỉ vì
     thiếu. S là NaN khi cặp thiếu tiêu đề (has_title = 0), vì tiêu đề chiếm 75% trọng số.
-
-    Args:
-        tensor: Mảng (m, n, F) đã có đủ các cột trong COMPOSITE_WEIGHTS và has_title.
-
-    Returns:
-        Mảng (m, n) điểm S trong [0, 1], hoặc NaN.
     """
     names = list(COMPOSITE_WEIGHTS)
     columns = [FEATURE_NAMES.index(name) for name in names]
@@ -576,7 +470,7 @@ def composite_score_matrix(tensor: np.ndarray) -> np.ndarray:
 def _dense_percentile_rank(scores: np.ndarray) -> np.ndarray:
     """Hạng dense giảm dần chuẩn hóa về [0, 1] cho một vector điểm; 0 = tốt nhất.
 
-    Theo spec của Kiệt, với n = số phần tử của vector (cả pool hàng hoặc cả cột bài báo):
+    Với n = số phần tử của vector (cả pool hàng hoặc cả cột bài báo):
         - điểm NaN (thiếu tiêu đề / không tính được): 1.0, tệ nhất;
         - điểm hợp lệ: (dense_rank - 1) / max(1, n - 1). Vector chỉ có n = 1 phần tử hợp lệ
           cho 0.0 (mặc định đứng đầu); một điểm hợp lệ duy nhất giữa các NaN cũng được 0.0.
@@ -597,7 +491,7 @@ def _dense_percentile_rank(scores: np.ndarray) -> np.ndarray:
 def _margin_by_row(scores: np.ndarray) -> np.ndarray:
     """Mỗi ô trừ điểm cao nhất của các ô KHÁC cùng hàng: S[i,j] - max_{k != j} S[i,k].
 
-    Dương nếu ref j đứng nhất hàng, 0 nếu hòa nhất, âm nếu thua. Theo spec của Kiệt, ô NaN
+    Dương nếu ref j đứng nhất hàng, 0 nếu hòa nhất, âm nếu thua. Ô NaN
     (thiếu tiêu đề) hoặc hàng có dưới 2 điểm hợp lệ (không có đối thủ) nhận 0.0 (trung tính,
     không có sự áp đảo). Không bao giờ trả NaN.
     """
@@ -632,16 +526,6 @@ def fill_missing_features(features: np.ndarray) -> np.ndarray:
     Phải gọi SAU khi đã tính xong ba cột composite_*: composite_score cần NaN để biết tín hiệu
     nào thiếu mà bỏ đi. Nếu điền trước, feature thiếu sẽ bị tính như điểm 0 và kéo thấp điểm
     tổng hợp một cách vô lý.
-
-    Args:
-        features: Mảng bất kỳ có trục cuối là len(FEATURE_NAMES), ví dụ (m, n, F) từ
-            build_feature_matrix, (n_pairs, F) hoặc một vector (F,).
-
-    Returns:
-        Mảng mới cùng shape, không còn NaN (mảng đầu vào không bị sửa).
-
-    Raises:
-        ValueError: Khi trục cuối không khớp số feature (thường do sai thứ tự/thiếu cột).
     """
     features = np.asarray(features, dtype=np.float64)
     if features.ndim == 0 or features.shape[-1] != len(FEATURE_NAMES):
@@ -663,20 +547,6 @@ def build_feature_matrix(
     `entries` phải là TOÀN BỘ entry của bài sau dedup, kể cả entry chưa gán nhãn; nếu chỉ
     truyền entry đã gán nhãn thì phân phối feature này lệch giữa bài manual và bài auto.
     `candidates` phải là toàn bộ pool ref của bài ở cả Train/Valid/Test (không lấy mẫu).
-
-    Args:
-        entries: m mục BibTeX của bài.
-        candidates: n reference arXiv của cùng bài.
-        raw_texts: Chuỗi \\bibitem gốc của từng mục, cùng thứ tự với entries (tùy chọn).
-        fill_missing: True để điền NaN bằng fill_missing_features (khuyên dùng khi đưa vào mô
-            hình); False giữ NaN thô để debug và để các hàm composite_* tự dùng.
-
-    Returns:
-        Mảng float shape (m, n, len(FEATURE_NAMES)); phần tử [i, j] ứng với cặp
-        (entries[i], candidates[j]). Không còn NaN nếu fill_missing=True.
-
-    Raises:
-        ValueError: Khi raw_texts có độ dài khác entries.
     """
     if raw_texts is not None and len(raw_texts) != len(entries):
         raise ValueError(f"Có {len(raw_texts)} chuỗi thô nhưng {len(entries)} mục BibTeX")

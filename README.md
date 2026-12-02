@@ -188,11 +188,14 @@ Intro2DS---ArXiv-Project/
 │   │   ├── bibtex_extractor.py  # \bibitem → refs.bib                      [P2-04]
 │   │   └── dedup.py             # Dedup BibTeX + full-text                 [P2-04]
 │   └── m3_matching/
-│       ├── features.py          # Tiền xử lý & đặc trưng                   [P2-06]
-│       ├── matching_model.py    # Mô hình ranking                          [P2-06]
-│       ├── train.py             # Huấn luyện + xuất predictions            [P4-01]
-│       ├── evaluate.py          # Tính MRR                                 [P4-01]
-│       └── export_parquet.py    # Xuất 6 bảng + upload HF                  [P4-02]
+│       ├── paths.py             # Đường dẫn mặc định dùng chung
+│       ├── data/                # Đọc thư mục bài, bảng thô, file nhãn → Paper
+│       ├── labeling/            # Gán nhãn auto/tay, chia tập, kiểm tra nhãn [P3-04]
+│       ├── modeling/            # Đặc trưng, mô hình ranking, batch        [P2-06]
+│       ├── evaluation/          # MRR@5 + bảng predictions                 [P4-01]
+│       ├── pipeline/            # train.py, run_m3.py (chạy trọn M3)       [P4-01]
+│       ├── export/              # Xuất 6 bảng + upload HF                  [P4-02]
+│       └── notebooks/           # m3_pipeline.ipynb (Colab)
 │
 ├── tests/                       # Script sinh mock, mock data và unit test
 │   ├── make_mock.py             # Sinh mock data (dạng làm việc + Parquet) [P1-02]
@@ -783,10 +786,10 @@ Dùng `huggingface_hub` để upload 6 bảng Parquet và Dataset Card. Bộ t�
 | `m2_parsing.latex_cleanup` | `cleanup_latex`, `normalize_math` | Dọn LaTeX, chuẩn hóa toán |
 | `m2_parsing.bibtex_extractor` | `extract_bibitems(latex)` | `\bibitem` → danh sách entry |
 | `m2_parsing.dedup` | `dedup_bibtex`, `dedup_fulltext` | Khử trùng lặp |
-| `m3_matching.features` | `preprocess`, `build_features` | Làm sạch & tạo đặc trưng |
-| `m3_matching.matching_model` | `MatchingModel.fit / .rank` | Huấn luyện & xếp hạng |
-| `m3_matching.evaluate` | `mrr(ranked, truth)` | Tính MRR |
-| `m3_matching.export_parquet` | `export_all(processed_dir, out_dir)` | Xuất 6 bảng tổng (kèm script filter tách 5 bộ theo dải ID) |
+| `m3_matching.modeling.features` | `preprocess`, `build_features` | Làm sạch & tạo đặc trưng |
+| `m3_matching.modeling.matching_model` | `MatchingModel.fit / .rank` | Huấn luyện & xếp hạng |
+| `m3_matching.evaluation` | `mrr(ranked, truth)` | Tính MRR |
+| `m3_matching.export.export_banquet` | `export_all(processed_dir, out_dir)` | Xuất 6 bảng tổng (kèm script filter tách 5 bộ theo dải ID) |
 
 **Số liệu báo cáo M1** (P3-02b, benchmark Colab CPU-only trên 50–100 bài mẫu): tỷ lệ crawl thành công; dung lượng TB trước/sau khi chỉ giữ `.tex`/`.bib`; số ref TB/bài; tỷ lệ ref có arXiv ID; RAM đỉnh & TB; đĩa max; dung lượng output cuối; time TB/bài; tổng thời gian discovery.
 
@@ -938,9 +941,9 @@ Các khóa mới trong mục `crawler` của `configs/config.yaml`: `timeout_rea
 ### 10.2 Chạy từng module (khi phát triển)
 
 ```bash
-python -m src.m3_matching.split        # (tùy chọn) xem trước split.json từ file nhãn + config
-python -m src.m3_matching.train        # pipeline đóng gói cũ, cần data/labels/split.json
-python -m src.m3_matching.run_m3       # Milestone 3 trọn gói, xem mục 10.5
+python -m src.m3_matching.labeling.split        # (tùy chọn) xem trước split.json từ file nhãn + config
+python -m src.m3_matching.pipeline.train        # pipeline đóng gói cũ, cần data/labels/split.json
+python -m src.m3_matching.pipeline.run_m3       # Milestone 3 trọn gói, xem mục 10.5
 ```
 
 ### 10.3 Thử nhanh với dữ liệu giả (không cần mạng)
@@ -964,17 +967,17 @@ pytest -q
 
 | Đầu vào | Mặc định | Ghi chú |
 |---|---|---|
-| Bảng `bibtex` | `data/processed/bibtex.parquet` (hoặc thư mục `bibtex/*.parquet`) | Chưa có Parquet: `--raw-dir data/raw/papers_all` đọc `refs.bib` từng bài |
+| Bảng `bibtex` | `data/processed/bibtex.parquet` (hoặc thư mục `bibtex/*.parquet`) | Chưa có Parquet: `--raw-dir data/processed/m3_matching` đọc `refs.bib` từng bài |
 | Bảng `references` | `data/processed/references.parquet` | Hoặc `references.json` từng bài qua `--raw-dir` |
 | File gán nhãn | `data/labels/<id>.json` | Định dạng ở mục 13.3 |
 | Dải ID thành viên | `configs/config.yaml` → `m3_labeling.members` | Dùng để chia tập theo thành viên |
 
 ```bash
 # Đủ dữ liệu (có Parquet, đủ nhãn manual)
-python -m src.m3_matching.run_m3 --processed-dir data/processed --labels data/labels --out-dir outputs/m3
+python -m src.m3_matching.pipeline.run_m3 --processed-dir data/processed --labels data/labels --out-dir outputs/m3
 
 # Chưa xuất Parquet, mới có nhãn auto
-python -m src.m3_matching.run_m3 --raw-dir data/raw/papers_all --labels data/labels \
+python -m src.m3_matching.pipeline.run_m3 --raw-dir data/processed/m3_matching --labels data/labels \
     --out-dir outputs/m3 --allow-missing-manual --workers 2
 ```
 
@@ -1010,7 +1013,7 @@ python -m src.m3_matching.run_m3 --raw-dir data/raw/papers_all --labels data/lab
 | `feature_importance.csv` | Độ quan trọng đặc trưng của từng mô hình |
 | `errors.csv` | Entry Valid/Test mà đáp án không ở hạng 1 |
 
-**Notebook trình bày từng bước:** `notebooks/m3_pipeline.ipynb` (chạy được trên Google Colab CPU-only): cùng quy trình
+**Notebook trình bày từng bước:** `src/m3_matching/notebooks/m3_pipeline.ipynb` (chạy được trên Google Colab CPU-only): cùng quy trình
 nhưng tách thành 11 bước, có giải thích, bảng và biểu đồ trung gian. Trên Colab: chỉnh ô cấu hình (`REPO_URL`,
 `BRANCH`, `DATA_ZIP`), rồi **Runtime → Run all**. Thời gian tham khảo với 2.294 bài trên Colab CPU: khoảng 2 phút đọc
 dữ liệu thô, 2–4 phút dựng đặc trưng, khoảng 6–10 phút cho lưới mô hình (không LOPO).
@@ -1041,7 +1044,7 @@ ruff check src tests                   # kiểm tra style/lỗi cú pháp
 **Ví dụ viết test:**
 ```python
 # tests/m3_matching/test_evaluate.py
-from src.m3_matching.evaluate import mrr
+from src.m3_matching.evaluation import mrr
 
 def test_mrr():
     # bài 1: đáp án "b" ở hạng 2 → 1/2; bài 2: không có → 0; trung bình = 0.25
@@ -1102,7 +1105,7 @@ def test_mrr():
   không dùng để train và không thuộc |Q| khi tính MRR@5.
 - **Chia tập (theo bài, toàn nhóm):** Valid = 5 bài tay + 5 bài tự động, Test = 5 + 5, **mỗi thành viên góp 1 bài tay +
   1 bài tự động vào mỗi tập** (thành viên xác định theo dải ID trong `configs/config.yaml`); Train = phần còn lại.
-  Chọn ổn định theo seed (`src/m3_matching/split.py`).
+  Chọn ổn định theo seed (`src/m3_matching/labeling/split.py`).
 
 **Định dạng file nhãn** – mỗi bài một file `data/labels/<yymm>-<nnnnn>.json`:
 

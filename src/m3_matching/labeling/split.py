@@ -1,28 +1,5 @@
 """P4-01 (Owner: Kiệt) – Chia Train/Valid/Test theo bài, ghi ``data/labels/split.json``.
-
-Quy tắc (đề M3 + phản hồi của giảng viên)
------------------------------------------
-* Chia trên **toàn nhóm**: Valid và Test mỗi tập có ``k`` bài manual + ``k`` bài auto
-  (``k`` = số thành viên); mọi bài đã gán nhãn còn lại vào Train.
-* Quy ước của nhóm: **mỗi thành viên góp đúng 1 bài manual + 1 bài auto vào Valid và 1 + 1
-  vào Test**, để cả 5 dải ID đều có mặt trong tập đánh giá. Thành viên của một bài xác định
-  theo dải ID cá nhân đọc từ ``configs/config.yaml`` trường ``m3_labeling.members``
-  (nguồn duy nhất, xem :func:`load_member_ranges`).
-* Bài gán tay không được đưa qua pipeline auto: một bài chỉ có một nguồn nhãn.
-* Bài auto được chọn vào Valid/Test phải có ít nhất ``min_auto_matched`` cặp matched (|Q|
-  chỉ tính các cặp matched, bài không có cặp nào thì vô dụng khi đánh giá).
-* Chọn ngẫu nhiên có ``seed`` và **độc lập theo từng (thành viên, nguồn)**: mỗi bài có một
-  điểm băm ``sha1(seed:source:arxiv_id)``, lấy 2 bài điểm nhỏ nhất (bài 1 -> Test, bài 2 ->
-  Valid). Nhờ vậy thêm/thay bài manual của một người không làm đổi bài của người khác hay
-  bài auto đã chọn.
-
-Nguồn bài manual/auto: trường ``label_source`` trong file nhãn. Chỉ bài đã có file nhãn mới được
-chia. ``manual/assignment.csv`` (nếu truyền ``--assignment``) chỉ dùng để KIỂM TRA và cảnh báo
-(:func:`check_assignment`), không ảnh hưởng việc chia tập.
-
-Chạy::
-
-    python -m src.m3_matching.split --config configs/config.yaml --labels data/labels --seed 42
+Mỗi thành viên góp 1 bài manual + 1 bài auto vào Valid và Test; chọn ổn định theo seed.
 """
 from __future__ import annotations
 
@@ -37,9 +14,10 @@ from typing import Any, Mapping, Sequence
 
 import yaml
 
+from src.m3_matching.data.labels import AUTO, MANUAL, MATCHED, iter_label_docs
+
 log = logging.getLogger("m3.split")
 
-MANUAL, AUTO = "manual", "auto"
 EVAL_PARTS: tuple[str, ...] = ("test", "valid")  # thứ tự lấy: bài điểm nhỏ nhất -> test
 
 DEFAULT_CONFIG = Path("configs/config.yaml")
@@ -108,15 +86,12 @@ def _score(seed: int, source: str, arxiv_id: str) -> str:
 def read_label_files(labels_dir: str | Path) -> dict[str, dict[str, Any]]:
     """``{arxiv_id: {"label_source", "n_matched"}}`` từ mọi ``*.json`` (trừ ``split.json``)."""
     out: dict[str, dict[str, Any]] = {}
-    for p in sorted(Path(labels_dir).glob("*.json")):
-        if p.name == "split.json":
-            continue
-        doc = json.loads(p.read_text(encoding="utf-8"))
+    for p, doc in iter_label_docs(labels_dir):
         aid = doc["arxiv_id"]
         if aid in out:
             raise SplitError(f"bài {aid} có nhiều hơn một file nhãn ({p.name})")
         n_matched = sum(1 for r in doc.get("labels", [])
-                        if r.get("groundtruth_arxiv_id") and r.get("label_status", "matched") == "matched")
+                        if r.get("groundtruth_arxiv_id") and r.get("label_status", MATCHED) == MATCHED)
         out[aid] = {"label_source": doc.get("label_source"), "n_matched": n_matched}
     return out
 
@@ -139,21 +114,7 @@ def make_split(
     min_auto_matched: int = 5,
     allow_missing: bool = False,
 ) -> tuple[dict[str, dict[str, str]], list[str]]:
-    """Tạo ``split`` = ``{arxiv_id: {"partition", "label_source", "member"}}``.
-
-    Args:
-        label_files: Kết quả :func:`read_label_files`.
-        planned_manual: Bài manual đã phân công (``{arxiv_id: member}``), kể cả chưa có file nhãn.
-        ranges: Dải ID của từng thành viên (:func:`load_member_ranges`); mỗi thành viên góp
-            1 manual + 1 auto vào Test và Valid.
-        seed: Hạt giống của phép chọn.
-        min_auto_matched: Số cặp matched tối thiểu để một bài auto được vào Valid/Test.
-        allow_missing: ``True`` thì thành viên thiếu bài chỉ bị cảnh báo (dùng khi nhãn còn dở);
-            ``False`` thì ném :class:`SplitError`.
-
-    Returns:
-        ``(split, warnings)``.
-    """
+    """Tạo ``split`` = ``{arxiv_id: {"partition", "label_source", "member"}}``."""
     planned_manual = dict(planned_manual or {})
     members = [name for name, _, _ in ranges]
     warnings: list[str] = []
@@ -212,12 +173,7 @@ def check_assignment(
     assignment: Mapping[str, str],
     ranges: Sequence[MemberRange],
 ) -> list[str]:
-    """Đối chiếu ``assignment.csv`` (bài được phân công gán tay) với các file nhãn hiện có.
-
-    Returns:
-        Danh sách cảnh báo: bài phân công nhưng chưa có file nhãn, bài phân công gán tay nhưng
-        file nhãn lại là auto, hoặc thành viên ghi trong CSV khác dải ID trong config.
-    """
+    """Đối chiếu ``assignment.csv`` (bài được phân công gán tay) với các file nhãn hiện có."""
     warnings: list[str] = []
     for aid, member in sorted(assignment.items()):
         owner = member_of(aid, ranges)

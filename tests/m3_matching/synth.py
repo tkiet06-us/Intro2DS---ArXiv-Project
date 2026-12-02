@@ -100,7 +100,7 @@ def make_dataset(members: int = 2, n_train_manual: int = 6, n_train_auto: int = 
 
     ``label_files[arxiv_id] = {"label_source", "records"}`` đã là LabelRecord (dùng cho load_papers).
     """
-    from src.m3_matching.train import LabelRecord
+    from src.m3_matching.pipeline.train import LabelRecord
 
     rng = random.Random(seed)
     plan = ([("train", "manual")] * n_train_manual + [("train", "auto")] * n_train_auto
@@ -135,4 +135,4 @@ def write_label_dir(path: Path, split, files) -> None:
     path.mkdir(parents=True, exist_ok=True)
     (path / "split.json").write_text(json.dumps(split), encoding="utf-8")
     for aid, f in files.items():
-        (path / (aid.replace("/", "_") + ".json")).write_text(json.dumps(f["_doc"]), encoding="utf-8")
+        (path / (aid.replace("/", "_") + ".json")).write_text(json.dumps(f["_doc"]), encoding="utf-8")

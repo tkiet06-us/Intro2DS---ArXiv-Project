@@ -1,17 +1,6 @@
-"""P4-01 (Owner: Kiệt) – Đọc dữ liệu thô của từng bài thành 2 DataFrame cho ``train.load_papers``.
+"""Đọc ``refs.bib`` + ``references.json`` của các bài thành hai DataFrame ``bibtex`` và ``references``.
 
-Dùng khi CHƯA xuất ``bibtex.parquet`` / ``references.parquet``: đọc thẳng
-``data/raw/papers_all/<id>/refs.bib`` (entry BibTeX, M2) và ``references.json`` (reference
-arXiv, M1) của các bài có file nhãn trong ``data/labels``. Không ghi file nào.
-
-Dùng::
-
-    from src.m3_matching import train as T
-    from src.m3_matching.raw_loader import load_raw_tables
-    split, label_files = T.load_labels("data/labels")
-    split = {a: v for a, v in split.items() if a in label_files}   # chỉ bài đã có file nhãn
-    bib, ref = load_raw_tables("data/raw/papers_all", list(split))
-    papers = T.load_papers(bib, ref, split, label_files)
+Dùng khi chưa có bảng Parquet; kết quả đưa thẳng vào ``papers.load_papers``.
 """
 from __future__ import annotations
 
@@ -75,16 +64,7 @@ def _read_references(path: Path, arxiv_id: str) -> list[dict]:
 
 
 def load_raw_tables(raw_dir: str | Path, arxiv_ids: Iterable[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Đọc ``refs.bib`` và ``references.json`` của các bài thành ``(bibtex_df, references_df)``.
-
-    Args:
-        raw_dir: Thư mục chứa các thư mục bài (``data/raw/papers_all``).
-        arxiv_ids: ID dạng chuẩn (``2410.13025``) của các bài cần đọc.
-
-    Returns:
-        Hai DataFrame đúng tên cột ``train.load_papers`` cần. Bài thiếu file nào thì phần đó rỗng
-        (``check_labels`` sẽ báo nếu nhãn trỏ tới entry hoặc reference không tồn tại).
-    """
+    """Đọc ``refs.bib`` và ``references.json`` của các bài thành ``(bibtex_df, references_df)``."""
     raw_dir = Path(raw_dir)
     bib_rows: list[dict] = []
     ref_rows: list[dict] = []

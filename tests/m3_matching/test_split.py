@@ -1,10 +1,10 @@
-"""Kiểm thử src/m3_matching/split.py: mỗi thành viên góp 1 manual + 1 auto vào Valid và Test."""
+"""Kiểm thử src/m3_matching/labeling/split.py: mỗi thành viên góp 1 manual + 1 auto vào Valid và Test."""
 import json
 from pathlib import Path
 
 import pytest
 
-from src.m3_matching import split as SP
+from src.m3_matching.labeling import split as SP
 
 CONFIG = Path(__file__).resolve().parents[2] / "configs" / "config.yaml"
 RANGES = SP.load_member_ranges(CONFIG)  # dải thật của nhóm
