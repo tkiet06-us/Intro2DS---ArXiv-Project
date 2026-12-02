@@ -204,6 +204,8 @@ def find_main_tex(
     texts: dict[Path, str] = {}
     all_texts: dict[Path, str] = {}
     for path in sorted(root.rglob("*.tex")):
+        if not path.is_file():
+            continue
         resolved = path.resolve()
         text = _read_cached(path, text_cache)
         all_texts[resolved] = text

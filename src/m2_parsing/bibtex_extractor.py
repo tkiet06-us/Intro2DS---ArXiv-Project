@@ -54,7 +54,7 @@ _BARE_DOI_RE = re.compile(r"(?<![\w/])(?P<doi>10\.\d{4,9}/[^\s{}<>\"']+)", re.IG
 _DOI_PREFIX = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi\s*:\s*)", re.IGNORECASE)
 
 _URL_COMMAND_RE = re.compile(r"\\url\s*\{([^{}]*)\}", re.IGNORECASE)
-_HREF_COMMAND_RE = re.compile(r"\\href\s*\{([^{}]*)\}\s*\{([^{}]*)\}", re.IGNORECASE)
+_HREF_START_RE = re.compile(r"\\href\s*\{", re.IGNORECASE)
 _BARE_URL_RE = re.compile(r"https?://[^\s{}<>\"']+", re.IGNORECASE)
 
 _BIBINFO_RE = re.compile(r"\\(?:bibinfo|bibfield)\s*\{([^{}]+)\}\s*\{", re.IGNORECASE)
@@ -64,12 +64,8 @@ _EMPHASIS_START_RE = re.compile(
 )
 _TEX_EM_START_RE = re.compile(r"\{\s*\\(?:em|it)\s+", re.IGNORECASE)
 _FORMAT_START_RE = re.compile(
-    r"\\(?:emph|textit|textbf|textsc|texttt|textrm|textsf|textnormal|textup|textsl|text|underline|mbox|url)\s*\{",
+    r"\\(?:emph|textit|textbf|textsc|texttt|textrm|textsf|textnormal|textup|textsl|text|underline|mbox|url|enquote)\s*\{",
     re.IGNORECASE,
-)
-_QUOTED_TITLE_RE = re.compile(
-    r"(?:``|\"|“|\\enquote\{)(?P<title>[^\"”\n{}]+?)(?:''|\"|”|\})",
-    re.DOTALL,
 )
 _CITE_RE = re.compile(
     r"\\(?:[a-zA-Z]*cite[a-zA-Z]*|nocite)\s*(?:\[[^\]]*\]\s*)*\{([^{}]+)\}",
@@ -91,21 +87,98 @@ _LATEX_ESCAPES = {
 }
 
 # Entry trong file .bib: @article{key, ...} hoặc @article(key, ...)
+_ENTRY_OPEN_RE = re.compile(r"@\s*(?P<type>[A-Za-z]+)\s*(?P<open>[{(])")
 _ENTRY_START_RE = re.compile(
-    r"@\s*(?P<type>[A-Za-z]+)\s*(?P<open>[{(])\s*(?P<key>[^,\s{}()]+)\s*,",
+    _ENTRY_OPEN_RE.pattern + r"\s*(?P<key>[^,{}]+?)\s*,",
     re.IGNORECASE,
 )
 _FIELD_RE = re.compile(r"(?P<name>[A-Za-z][\w-]*)\s*=\s*", re.IGNORECASE)
 
 # Dạng APA thường gặp ở \bibitem không có \emph: "Lee, B. (2019). Graph nets."
 _APA_RE = re.compile(
-    r"^(?P<authors>.+?)\s*\(\s*(?:18|19|20|21)\d{2}[a-z]?\s*\)\s*[.,]?\s*(?P<rest>.*)$",
+    r"^(?P<authors>.+?)\s*\(\s*(?:18|19|20|21)\d{2}[a-z]?\s*\)\s*[.,]?\s*(?P<rest>\S.*)$",
     re.DOTALL,
 )
+
+
+def _apa_match(text: str) -> re.Match[str] | None:
+    """Chỉ coi là APA khi sau ``(năm)`` còn tiêu đề thật, không chỉ dấu chấm."""
+    match = _APA_RE.match(text)
+    if match is None or not re.search(r"[A-Za-z0-9]", match["rest"]):
+        return None
+    return match
 
 # Một số bài toán học dùng gói amsrefs trong .bbl: \bib{key}{article}{ title={...}, ... }
 _AMSREFS_BIB_RE = re.compile(
     r"\\bib\s*\{(?P<key>[^{}]+)\}\s*\{(?P<type>[^{}]+)\}\s*\{",
+    re.IGNORECASE,
+)
+
+# Dấu nháy mở/đóng thường gặp trong .bbl/.tex. Mỗi cặp là (mở, đóng); cặp dài
+# phải đứng trước để không bị cặp ngắn ăn mất tiền tố.
+_QUOTE_PAIRS: tuple[tuple[str, str], ...] = (
+    ("\\textquotedblleft", "\\textquotedblright"),
+    ("\\textquoteleft", "\\textquoteright"),
+    ("\\enquote{", "}"),
+    ("``", "''"),
+    ("“", "”"),
+    ("«", "»"),
+    ('"', '"'),
+)
+
+# Macro tạp chí AASTeX: nếu không map, \mnras sẽ bị xóa thành chuỗi rỗng.
+_JOURNAL_MACROS: dict[str, str] = {
+    r"\mnras": "MNRAS",
+    r"\apjs": "ApJS",
+    r"\apjl": "ApJL",
+    r"\apj": "ApJ",
+    r"\aj": "AJ",
+    r"\aapr": "A&AR",
+    r"\aap": "A&A",
+    r"\pasp": "PASP",
+    r"\araa": "ARA&A",
+    r"\icarus": "Icarus",
+    r"\solphys": "Sol. Phys.",
+    r"\jgr": "J. Geophys. Res.",
+    r"\nat": "Nature",
+    r"\prl": "Phys. Rev. Lett.",
+    r"\prd": "Phys. Rev. D",
+    r"\physrev": "Phys. Rev.",
+}
+_JOURNAL_MACRO_RE = re.compile(
+    "|".join(re.escape(name) for name in sorted(_JOURNAL_MACROS, key=len, reverse=True))
+    + r"(?![A-Za-z])"
+)
+_AAS_MARKER_RE = re.compile(
+    r"\\(?:mnras|apjs|apjl|apj|aj|aapr|aap|pasp|araa|icarus|solphys|jgr|nat|prl|prd|physrev)\b"
+    r"|\\dodoi\b|\\doarXiv\b|\\doeprint\b",
+    re.IGNORECASE,
+)
+
+# Nhãn xuất bản chung không bao giờ là title thật.
+_GENERIC_TITLE_VALUES = frozenset(
+    {
+        "arxiv",
+        "arxiv preprint",
+        "arxivorg",
+        "preprint",
+        "preprint arxiv",
+        "researchgate",
+        "github",
+        "available online",
+        "in press",
+        "to appear",
+        "none",
+        "null",
+    }
+)
+_GENERIC_TITLE_RE = re.compile(
+    r"^(?:arxiv(?:\.org)?\s*[:\s]|arxiv\s+preprint\b|preprint\b|researchgate\b|github\b|"
+    r"available\s+online\b|in\s+press\b|to\s+appear\b)",
+    re.IGNORECASE,
+)
+_ARXIV_ID_RE = re.compile(
+    r"\barxiv(?:\.org)?\s*[:\s]\s*(?P<id>\d{4}\.\d{4,5})(?:v\d+)?",
     re.IGNORECASE,
 )
 
@@ -264,8 +337,8 @@ def _latex_to_text(text: str, *, strip_period: bool = True) -> str:
         value, end = _read_braced(text, match.end())
         text = text[: match.start()] + value + text[end:]
 
-    # \href{url}{text}: giữ text hiển thị.
-    text = _HREF_COMMAND_RE.sub(r"\2", text)
+    # \href{url}{text}: giữ text hiển thị, kể cả braces lồng nhau trong title.
+    text = _replace_hrefs_with_text(text)
 
     # \emph{...}, \textit{...}: bóc ngoặc, lặp để xử lý macro lồng nhau.
     while match := _FORMAT_START_RE.search(text):
@@ -273,6 +346,9 @@ def _latex_to_text(text: str, *, strip_period: bool = True) -> str:
         text = text[: match.start()] + inner + text[end:]
 
     text = re.sub(r"\\\\(?:\[[^\]]*\])?", " ", text)
+    # Chuyển macro dấu nháy của LaTeX sang ký tự Unicode trước khi xóa command.
+    text = text.replace(r"\textquotedblleft", "“").replace(r"\textquotedblright", "”")
+    text = text.replace(r"\textquoteleft", "‘").replace(r"\textquoteright", "’")
     # Tạm thay \{ và \} bằng placeholder để không bị xóa cùng grouping braces {}
     text = text.replace(r"\{", "\x01").replace(r"\}", "\x02")
     for latex, plain in _LATEX_ESCAPES.items():
@@ -318,12 +394,14 @@ def _protect_spans(text: str) -> str:
     chars = list(text)
     patterns = (
         re.compile(r"\\(?:url|href)\s*\{[^{}]*\}", re.IGNORECASE),
+        re.compile(r"\\(?:dodoi|doi)\s*\{[^{}]*\}", re.IGNORECASE),
+        re.compile(r"\\(?:doarXiv|doeprint)\s*\{[^{}]*\}", re.IGNORECASE),
         re.compile(r"\\eprint(?:\s*\[[^\]]*\])?\s*\{[^{}]*\}", re.IGNORECASE),
         re.compile(r"https?://[^\s{}<>\"']+", re.IGNORECASE),
-        re.compile(r"\\doi\s*\{[^{}]*\}", re.IGNORECASE),
         re.compile(r"\bdoi\s*:\s*10\.\d{4,9}/[^\s{}]+", re.IGNORECASE),
         re.compile(r"\b10\.\d{4,9}/[^\s{}]+", re.IGNORECASE),
         re.compile(r"\barxiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?", re.IGNORECASE),
+        re.compile(r"\barxiv\.org\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?", re.IGNORECASE),
         re.compile(r"\barxiv\.org/(?:abs|pdf)/\d{4}\.\d{4,5}(?:v\d+)?", re.IGNORECASE),
     )
     for pattern in patterns:
@@ -384,13 +462,45 @@ def _find_url(raw: str) -> str | None:
     match = _URL_COMMAND_RE.search(raw)
     if match:
         return _as_optional(match.group(1))
-    match = _HREF_COMMAND_RE.search(raw)
+    match = _HREF_START_RE.search(raw)
     if match:
-        return _as_optional(match.group(1))
+        href = _read_href(raw, match)
+        if href:
+            return _as_optional(href[0])
     match = _BARE_URL_RE.search(raw)
     if match:
         return _as_optional(match.group(0).rstrip(".,;:)]}"))
     return None
+
+
+def _read_href(raw: str, match: re.Match[str]) -> tuple[str, str, int] | None:
+    """Đọc đối số URL và nội dung hiển thị của ``\\href`` có ngoặc nhọn lồng nhau."""
+    url, end = _read_braced(raw, match.end())
+    position = end
+    while position < len(raw) and raw[position].isspace():
+        position += 1
+    if position >= len(raw) or raw[position] != "{":
+        return None
+    text, end = _read_braced(raw, position + 1)
+    return url, text, end
+
+
+def _replace_hrefs_with_text(raw: str) -> str:
+    """Thay ``\\href{url}{text}`` bằng text hiển thị, kể cả khi text có braces lồng nhau."""
+    pieces: list[str] = []
+    position = 0
+    search_position = 0
+    while match := _HREF_START_RE.search(raw, search_position):
+        href = _read_href(raw, match)
+        if href is None:
+            search_position = match.end()
+            continue
+        _, text, end = href
+        pieces.extend((raw[position : match.start()], text))
+        position = end
+        search_position = end
+    pieces.append(raw[position:])
+    return "".join(pieces)
 
 
 def _bibinfo_fields(raw: str) -> dict[str, str]:
@@ -429,6 +539,82 @@ def _find_emphasis(raw: str) -> tuple[str, int, int] | None:
     return None
 
 
+def _is_escaped(text: str, index: int) -> bool:
+    """True nếu ký tự tại ``index`` nằm ngay sau số lẻ dấu ``\\``."""
+    backslashes = 0
+    position = index - 1
+    while position >= 0 and text[position] == "\\":
+        backslashes += 1
+        position -= 1
+    return backslashes % 2 == 1
+
+
+def _brace_depth_at(text: str, index: int) -> int:
+    """Đếm độ sâu ngoặc nhọn (bỏ qua ký tự escape) tại vị trí ``index``."""
+    depth = 0
+    position = 0
+    while position < index:
+        char = text[position]
+        if char == "\\":
+            position += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(0, depth - 1)
+        position += 1
+    return depth
+
+
+def _find_quoted_span(raw: str) -> tuple[str, int, int] | None:
+    """Tìm span title trong cặp nháy, hỗ trợ macro LaTeX và ngoặc lồng.
+
+    Khác với regex cũ, hàm này không cấm ``{}`` bên trong title (ví dụ ``{H}ough``)
+    và nhận cả ``\\textquotedblleft ... \\textquotedblright``. Trả ``(nội_dung,
+    bắt_đầu, kết_thúc)`` hoặc ``None``.
+
+    Chỉ nhận dấu mở ở mức ngoặc 0 (tránh nhầm dấu nháy trong ``{\\"u}`` hay
+    ``{\"Differentiation\"}``), và thử lần lượt từng ứng viên: nếu cặp đầu không
+    có dấu đóng thì mới xét cặp kế tiếp.
+    """
+    candidates: list[tuple[int, str, str]] = []
+    for opener, closer in _QUOTE_PAIRS:
+        position = 0
+        while True:
+            found = raw.find(opener, position)
+            if found < 0:
+                break
+            position = found + 1
+            if opener != "\\enquote{" and _is_escaped(raw, found):
+                continue
+            if _brace_depth_at(raw, found) != 0:
+                continue
+            candidates.append((found, opener, closer))
+    candidates.sort(key=lambda item: item[0])
+
+    for start, opener, closer in candidates:
+        inner_start = start + len(opener)
+        if opener == "\\enquote{":
+            inner, end = _read_braced(raw, inner_start)
+            return inner, start, end
+
+        # Quét tới closer, bỏ qua ký tự đã escape và không đóng khi còn trong {}.
+        depth = 0
+        index = inner_start
+        while index < len(raw):
+            if depth == 0 and raw.startswith(closer, index):
+                return raw[inner_start:index], start, index + len(closer)
+            if raw[index] == "\\":
+                index += 2
+                continue
+            if raw[index] == "{":
+                depth += 1
+            elif raw[index] == "}":
+                depth = max(0, depth - 1)
+            index += 1
+    return None
+
+
 def _author_key(name: str) -> str:
     """Lấy khóa so khớp tác giả: họ nếu có dạng ``Họ, Tên``, ngược lại token cuối."""
     cleaned = _latex_to_text(name)
@@ -436,30 +622,162 @@ def _author_key(name: str) -> str:
     return re.sub(r"[^\w]+", "", part.casefold(), flags=re.UNICODE)
 
 
-def _authors_from_text(text: str) -> list[str]:
-    text = _latex_to_text(text, strip_period=False)
-    if not text:
-        return []
-    text = re.sub(r"[,;]?\s*\bet\s+al\.?", "", text, flags=re.IGNORECASE)
-    parts = [p for p in re.split(r"\s+\band\b\s+|\s*&\s*|\s*;\s*", text, flags=re.IGNORECASE) if p.strip(" ,")]
-    out: list[str] = []
-    for part in parts:
-        tokens = [t.strip() for t in part.split(",") if t.strip()]
-        if len(tokens) > 1 and all(" " in t for t in tokens):   # "J. Smith, A. Doe"
-            out.extend(tokens)
-        elif len(tokens) >= 4 and len(tokens) % 2 == 0:          # "Smith, J., Doe, A."
-            out.extend(f"{tokens[i]}, {tokens[i+1]}" for i in range(0, len(tokens), 2))
-        else:
-            out.append(part)
-    return [a for a in map(_tidy_author, out) if a]
+_INITIALS_RE = re.compile(r"^(?:[A-Z]\.?(?:\s*[-]?\s*[A-Z]\.?)*)$")
+_AUTHOR_INVALID_RE = re.compile(
+    r"(?:``|''|https?://|www\.|10\.\d{4,9}/|\barxiv\b|\bpreprint\b)",
+    re.IGNORECASE,
+)
+
+
+def _split_author_segments(text: str) -> list[str]:
+    """Tách danh sách tác giả ở mức ngoặc 0, không cắt ``and`` trong ``{...}``."""
+    parts: list[str] = []
+    start = 0
+    depth = 0
+    index = 0
+    lowered = text.casefold()
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            if lowered.startswith(" and ", index):
+                parts.append(text[start:index])
+                index += 5
+                start = index
+                continue
+            if char in ";&":
+                parts.append(text[start:index])
+                index += 1
+                start = index
+                continue
+        index += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _is_initials(token: str) -> bool:
+    """True nếu token chỉ gồm chữ viết tắt như ``J.``, ``A.~M.``, ``J.-P.``."""
+    cleaned = _latex_to_text(token, strip_period=False).strip()
+    return bool(_INITIALS_RE.fullmatch(cleaned))
+
+
+def _valid_author(name: str) -> bool:
+    """Loại tác giả rác sinh ra từ title/venue bị dính vào author segment."""
+    if not name or len(name) > 120:
+        return False
+    if _AUTHOR_INVALID_RE.search(name):
+        return False
+    if re.search(r"\b(?:18|19|20|21)\d{2}\b", name):
+        return False
+    if name.casefold().strip(" .") in {"et al", "others", "and"}:
+        return False
+    return bool(re.search(r"[A-Za-z]", name))
+
 
 def _tidy_author(name: str) -> str:
-    name = name.strip(" ,;")
+    name = name.strip(" ,;&")
+    name = re.sub(r"^(?:and|&)\s+", "", name, flags=re.IGNORECASE).strip()
     return name[:-1] if re.search(r"[A-Za-z]{3,}\.$", name) else name  # "Lee." -> "Lee", giữ "J."
+
+
+def _authors_from_text(text: str) -> list[str]:
+    """Tách danh sách tác giả theo ``and``/``&``/``;`` rồi xử lý dạng ``Họ, Tên``."""
+    if not text:
+        return []
+    text = re.sub(r",?\s*\bet\s+al\.?", "", text, flags=re.IGNORECASE)
+
+    out: list[str] = []
+    for segment in _split_author_segments(text):
+        segment = re.sub(r"^\s*(?:\\?&|and)\s+", "", segment, flags=re.IGNORECASE)
+        cleaned = _latex_to_text(segment, strip_period=False)
+        cleaned = re.sub(r",?\s*\bet\s+al\.?", "", cleaned, flags=re.IGNORECASE).strip(" ,;&")
+        if not cleaned:
+            continue
+        tokens = [token.strip(" ,;&") for token in cleaned.split(",") if token.strip(" ,;&")]
+        if not tokens:
+            continue
+
+        pairs: list[str] = []
+        if len(tokens) == 2 and not _is_initials(tokens[1]):
+            # "Yuksekgonul, Mert" là một tác giả; "Wonjae Kim, Bokyung Son" là hai.
+            pairs = tokens if all(" " in token for token in tokens) else [cleaned]
+        elif (
+            len(tokens) >= 4
+            and len(tokens) % 2 == 0
+            and all(len(token.split()) == 1 for token in tokens[1::2])
+            and not any(_is_initials(token) for token in tokens[1::2])
+        ):
+            # "Smith, John, Doe, Jane" (tên đầy đủ, không viết tắt).
+            pairs = [f"{tokens[index]}, {tokens[index + 1]}" for index in range(0, len(tokens), 2)]
+        else:
+            index = 0
+            while index < len(tokens):
+                token = tokens[index]
+                next_token = tokens[index + 1] if index + 1 < len(tokens) else None
+                if next_token is not None and _is_initials(next_token):
+                    pairs.append(f"{token}, {next_token}")
+                    index += 2
+                    continue
+                pairs.append(token)
+                index += 1
+
+        out.extend(pairs)
+
+    seen: set[tuple[str, str]] = set()
+    authors: list[str] = []
+    for raw_name in out:
+        name = _tidy_author(raw_name)
+        if not _valid_author(name):
+            continue
+        signature = _author_signature(name)
+        if signature in seen:
+            continue
+        seen.add(signature)
+        authors.append(name)
+    return authors
+
+
+def _author_signature(name: str) -> tuple[str, str]:
+    """Khóa dedupe tác giả, bỏ qua thứ tự ``J. Smith`` và ``Smith, J.``."""
+    cleaned = _latex_to_text(name).casefold()
+    cleaned = re.sub(r"[^\w\s,]", " ", cleaned)
+    if "," in cleaned:
+        surname, _, rest = cleaned.partition(",")
+    else:
+        tokens = cleaned.split()
+        surname, rest = (tokens[-1], " ".join(tokens[:-1])) if tokens else ("", "")
+    first = rest.split()[0][0] if rest.split() else ""
+    return surname.strip(), first
+
+
+def _expand_journal_macros(text: str) -> str:
+    """Đổi các macro tạp chí AASTeX (``\\mnras``...) sang tên đọc được."""
+    return _JOURNAL_MACRO_RE.sub(lambda match: _JOURNAL_MACROS[match.group(0)], text)
+
+
+def _normalize_arxiv_in_journal(text: str, arxiv_id: str | None = None) -> str:
+    """Bỏ category ``[cs]`` và thay ``arXiv preprint`` bằng ID cụ thể nếu có."""
+    arxiv_match = _ARXIV_ID_RE.search(text)
+    resolved_id = arxiv_match.group("id") if arxiv_match else arxiv_id
+    if resolved_id and re.search(r"arxiv\s+preprint", text, re.IGNORECASE):
+        return f"arXiv:{resolved_id}"
+    text = re.sub(r"\s*\[[a-z\-]+(?:\.[A-Za-z\-]+)?\]\s*", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def _journal_from_suffix(suffix: str) -> str | None:
     """Lấy tên tạp chí/hội nghị từ phần sau tiêu đề, bỏ năm, trang và URL/DOI."""
+    suffix = re.sub(r"\\(?:nolinebreak|linebreak|hspace|vspace)\s*(?:\{[^{}]*\})?", " ", suffix)
+    suffix = re.sub(r"\(\s*\)", " ", suffix)
+    suffix = _expand_journal_macros(suffix)
+    arxiv_match = _ARXIV_ID_RE.search(suffix)
+    arxiv_id = arxiv_match.group("id") if arxiv_match else None
     masked = _protect_spans(suffix)
     masked = _YEAR_RE.sub(" ", masked)
 
@@ -468,10 +786,29 @@ def _journal_from_suffix(suffix: str) -> str | None:
         text = _latex_to_text(part).strip(" ,;:.")
         if not text or not re.search(r"[A-Za-z0-9]", text):
             continue
+        # Bỏ volume/pages gắn sau tên venue, ví dụ "... processing 44(1)".
+        if len(text.split()) > 1:
+            text = re.sub(r"\s+\d+\s*(?:\(\d+\))?$", "", text).strip(" ,;:.")
+        if not text or not re.search(r"[A-Za-z]", text):
+            continue
         if re.fullmatch(r"(?:pp?\.?\s*)?\d+(?:\s*[-–]\s*\d+)?", text, re.IGNORECASE):
             continue
+        if re.fullmatch(r"[A-Z]?\d{2,6}[A-Z]?", text):  # page kiểu A33, L18, 018002
+            continue
+        if re.fullmatch(r"\d+\s*\([^)]*\)", text):  # volume(issue), ví dụ "44(1)"
+            continue
+        if re.fullmatch(r"(?:vol|volume|no|number)\.?\s*\d+", text, re.IGNORECASE):
+            continue
+        if re.match(
+            r"^(?:edited|ed\.?)\s+by\b|^available\s+online\b|^accessed\s+on\b|^draft\s+version\b",
+            text,
+            re.IGNORECASE,
+        ):
+            continue
         candidates.append(text)
-    return ", ".join(candidates) or None
+    journal = ", ".join(candidates)
+    journal = _normalize_arxiv_in_journal(journal, arxiv_id)
+    return journal.strip(" ,;:.") or None
 
 
 def _split_plain(raw: str) -> tuple[str, str, str]:
@@ -481,7 +818,7 @@ def _split_plain(raw: str) -> tuple[str, str, str]:
     ``A. Author. Title. Journal, 2020.``; trả authors rỗng khi không nhận ra.
     """
     raw = raw.strip()
-    match = _APA_RE.match(raw)
+    match = _apa_match(raw)
     if match:
         parts = re.split(r"(?<=[a-z0-9\)])\.\s+", match["rest"], maxsplit=1)
         return match["authors"], parts[0], parts[1] if len(parts) > 1 else ""
@@ -511,6 +848,13 @@ def _is_valid_title(
         return False
     t = title.strip()
     if len(t) < 2:
+        return False
+    # Nhãn xuất bản chung, không phải tiêu đề (arXiv preprint, Preprint, arXiv.org:...).
+    t_normalized = re.sub(r"[^\w]+", " ", t.casefold(), flags=re.UNICODE).strip()
+    if t_normalized in _GENERIC_TITLE_VALUES or _GENERIC_TITLE_RE.match(t):
+        return False
+    # Chuỗi quá dài thường là title + tác giả + venue bị dồn vào một field.
+    if len(t) > 600:
         return False
     # Bài kiểu REVTeX/AAS \bibitem không có title; parser plain-text có thể
     # nhầm họ tên viết tắt (ví dụ "A. A", "M. J") thành title.
@@ -582,7 +926,7 @@ def _parse_bbl_bibitem(citation_key: str, raw_text: str) -> dict | None:
     if len(blocks) < 2:
         return None
 
-    authors = _authors_from_text(blocks[0])
+    authors = _authors_from_text(_strip_bbl_year_tail(blocks[0]))
     if not authors:
         return None
 
@@ -594,9 +938,9 @@ def _parse_bbl_bibitem(citation_key: str, raw_text: str) -> dict | None:
         if text and _is_valid_title(text, authors=authors):
             chosen_index, title = index, text
             break
-    if chosen_index is None or title is None:
-        return None
 
+    # Vẫn là layout \newblock dù không có title thật (một số .bbl chỉ có venue).
+    # Trả entry với title=None thay vì rơi về _parse_entry và đoán field bằng dấu phẩy.
     suffix_blocks = [
         block for index, block in enumerate(blocks[1:], start=1) if index != chosen_index
     ]
@@ -604,6 +948,8 @@ def _parse_bbl_bibitem(citation_key: str, raw_text: str) -> dict | None:
     journal = _journal_from_suffix(suffix)
     if journal:
         journal = re.sub(r"^in\s+", "", journal.strip(), flags=re.IGNORECASE).strip(" ,;:.")
+    if not journal and year is None and chosen_index is None:
+        return None
 
     return {
         "citation_key": citation_key.strip(),
@@ -614,6 +960,41 @@ def _parse_bbl_bibitem(citation_key: str, raw_text: str) -> dict | None:
         "doi": _find_doi(source),
         "journal": journal or None,
         "url": _find_url(source),
+    }
+
+
+def _looks_like_aas(raw_text: str) -> bool:
+    """Nhận diện layout AASTeX: tác giả trước năm, journal macro ngay sau năm."""
+    if _BIBINFO_RE.search(raw_text):
+        return False
+    if _find_emphasis(raw_text) is not None or _find_quoted_span(raw_text) is not None:
+        return False
+    return bool(_AAS_MARKER_RE.search(raw_text))
+
+
+def _parse_aas_entry(citation_key: str, raw_text: str, entry_type: str = "misc") -> dict | None:
+    """Parse layout AASTeX: ``Authors 2015, \\mnras, 449, 65, \\dodoi{...}``.
+
+    AASTeX cố ý bỏ title khỏi ``.bbl``; title để ``None`` thay vì đoán bừa.
+    """
+    year, span = _find_year(raw_text)
+    if year is None or span is None:
+        return None
+    before = raw_text[: span[0]].strip(" ,;.")
+    after = raw_text[span[1] :].strip(" ,;.")
+    authors = _authors_from_text(before)
+    if not authors:
+        return None
+    journal = _journal_from_suffix(after)
+    return {
+        "citation_key": citation_key.strip(),
+        "entry_type": entry_type or "misc",
+        "title": None,
+        "authors": authors,
+        "year": year,
+        "doi": _find_doi(raw_text),
+        "journal": journal,
+        "url": _find_url(raw_text),
     }
 
 
@@ -628,22 +1009,29 @@ def _parse_entry(citation_key: str, raw_text: str, entry_type: str = "misc") -> 
     journal = _latex_to_text(bibinfo.get("journal", "")) or None
 
     emphasis = _find_emphasis(raw_text)
-    quoted = _QUOTED_TITLE_RE.search(raw_text)
+    quoted = _find_quoted_span(raw_text)
 
     if bibinfo.get("title"):
         title = _latex_to_text(bibinfo["title"]) or None
         authors_prefix = ""
         suffix = raw_text
     elif quoted is not None:
-        title = _latex_to_text(quoted.group("title")) or None
-        authors_prefix = raw_text[: quoted.start()]
-        suffix = raw_text[quoted.end() :]
+        quoted_title, quoted_start, quoted_end = quoted
+        title = _latex_to_text(quoted_title) or None
+        authors_prefix = raw_text[:quoted_start]
+        suffix = raw_text[quoted_end:]
     elif not bibinfo.get("title") and (bibinfo.get("journal") or bibinfo.get("volume") or bibinfo.get("pages")):
         # REVTeX / APS style: có \bibinfo journal/volume/pages nhưng cố ý không có title
         title = None
         authors_prefix = bibinfo.get("author", "")
         suffix = raw_text
-    elif _APA_RE.match(raw_text):  # APA: chữ nghiêng là venue, không phải title
+    elif _looks_like_aas(raw_text):
+        aas = _parse_aas_entry(citation_key, raw_text, entry_type)
+        if aas is not None:
+            return aas
+        authors_prefix, title_text, suffix = _split_plain(raw_text)
+        title = _latex_to_text(title_text) or None
+    elif _apa_match(raw_text):  # APA: chữ nghiêng là venue, không phải title
         authors_prefix, plain_title, suffix = _split_plain(raw_text)
         title = _latex_to_text(plain_title) or None
     elif emphasis is not None:
@@ -671,6 +1059,8 @@ def _parse_entry(citation_key: str, raw_text: str, entry_type: str = "misc") -> 
     authors = _authors_from_text(bibinfo.get("author") or authors_prefix)
     if journal is None:
         journal = _journal_from_suffix(suffix)
+        if journal and not _apa_match(raw_text):
+            journal = re.sub(r"^in\s+", "", journal, flags=re.IGNORECASE).strip(" ,;:.")
 
     # Chuẩn hóa eprint / arXiv trong \bibitem nếu có (giống logic .bib)
     eprint_val = bibinfo.get("eprint")
@@ -783,7 +1173,11 @@ def _entry_from_bib_fields(citation_key: str, fields: dict[str, str], entry_type
     """Chuẩn hóa một entry ``.bib`` đã tách field thành dict phẳng."""
     authors = _authors_from_text(fields.get("author") or fields.get("editor") or "")
     title = _latex_to_text(fields.get("title", "")) or None
+    if title and not _is_valid_title(title):
+        title = None
     journal = _latex_to_text(fields.get("journal") or fields.get("booktitle") or "") or None
+    if journal:
+        journal = _normalize_arxiv_in_journal(journal) or None
     year_text = fields.get("year") or fields.get("date") or ""
     year_match = _YEAR_RE.search(year_text) if year_text else None
     year = int(year_match.group(1)) if year_match else None
@@ -841,31 +1235,44 @@ def extract_cited_keys(latex: str) -> set[str]:
                 keys.add(k)
     return keys
 
-def _strip_bib_comments(body: str) -> str:
+def _strip_bib_comments(text: str) -> str:
+    """Bỏ comment phần trăm trước khi tách entry, giữ nguyên giá trị field."""
     out: list[str] = []
-    depth = 0
+    entry_close = ""
+    brace_depth = 0
     in_quote = False
     i = 0
-    while i < len(body):
-        ch = body[i]
-        if ch == "\\" and i + 1 < len(body):
-            out.append(body[i : i + 2])
+    while i < len(text):
+        ch = text[i]
+        if ch == "\\" and i + 1 < len(text):
+            out.append(text[i : i + 2])
             i += 2
             continue
-        if ch == '"' and depth == 0:
+        if ch == "%" and brace_depth == 0 and not in_quote:
+            newline = text.find("\n", i + 1)
+            if newline == -1:
+                break
+            i = newline
+            continue
+        if not entry_close:
+            if ch == "@" and (match := _ENTRY_OPEN_RE.match(text, i)):
+                entry_close = "}" if match.group("open") == "{" else ")"
+                out.append(match.group())
+                i = match.end()
+                continue
+        elif ch == '"' and brace_depth == 0:
             in_quote = not in_quote
         elif not in_quote:
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth = max(0, depth - 1)
-            elif ch == "%" and depth == 0:
-                while i < len(body) and body[i] != "\n":
-                    i += 1
-                continue
+            if ch == entry_close and brace_depth == 0:
+                entry_close = ""
+            elif ch == "{":
+                brace_depth += 1
+            elif ch == "}" and brace_depth:
+                brace_depth -= 1
         out.append(ch)
         i += 1
     return "".join(out)
+
 
 def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> list[dict]:
     """Đọc một file ``.bib`` và trả về danh sách entry đã chuẩn hóa.
@@ -878,7 +1285,7 @@ def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> lis
         Danh sách entry theo thứ tự trong file. Entry ``@comment``/``@string``/
         ``@preamble`` bị bỏ qua.
     """
-    text = _read_file(Path(path))
+    text = _strip_bib_comments(_read_file(Path(path)))
     filter_keys_lower = {k.casefold() for k in filter_keys} if filter_keys else None
 
     entries: list[dict] = []
@@ -892,7 +1299,7 @@ def parse_bib_file(path: str | Path, filter_keys: set[str] | None = None) -> lis
         open_char = match.group("open")
         close_char = "}" if open_char == "{" else ")"
         body, _ = _read_delimited(text, match.end("open"), open_char, close_char)
-        fields = _parse_bib_fields(_strip_bib_comments(body))
+        fields = _parse_bib_fields(body)
         entries.append(_entry_from_bib_fields(key, fields, entry_type))
     return entries
 
@@ -916,7 +1323,7 @@ def _find_bbl_files(version_dir: Path) -> list[Path]:
     """Tìm các file ``.bbl`` trong thư mục nguồn của version."""
     if not version_dir.is_dir():
         return []
-    return sorted(path.resolve() for path in version_dir.rglob("*.bbl"))
+    return sorted(path.resolve() for path in version_dir.rglob("*.bbl") if path.is_file())
 
 
 def parse_bbl_file(path: str | Path) -> list[dict]:
@@ -964,7 +1371,7 @@ def _find_bib_files(latex: str, version_dir: Path) -> list[Path]:
 
     if not paths and version_dir.is_dir():
         # Một số bài không ghi \bibliography nhưng vẫn có refs.bib trong thư mục nguồn.
-        paths = sorted(path.resolve() for path in version_dir.rglob("*.bib"))
+        paths = sorted(path.resolve() for path in version_dir.rglob("*.bib") if path.is_file())
     return paths
 
 
@@ -997,6 +1404,8 @@ def extract_bibtex(latex: str, version_dir: str | Path | None = None) -> list[di
 
     if not entries and vdir.is_dir():
         for tex_path in sorted(vdir.rglob("*.tex")):
+            if not tex_path.is_file():
+                continue
             try:
                 content = _read_file(tex_path)
                 if r"\bibitem" in content:

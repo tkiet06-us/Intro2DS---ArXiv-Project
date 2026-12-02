@@ -194,6 +194,52 @@ def test_parse_bib_file_skips_string_and_comment_entries(tmp_path):
     assert entries[0]["year"] == 2020
 
 
+@pytest.mark.parametrize(("opener", "closer"), [("{", "}"), ("(", ")")])
+def test_parse_bib_file_strips_comments_before_scanning_entries(tmp_path, opener, closer):
+    bib = tmp_path / "refs.bib"
+    bib.write_text(
+        "% @article{fake, title = {Fake Entry}}\n"
+        f"@article{opener}real,\n"
+        '  title = "A 50% Improvement", % unmatched {\n'
+        "  journal = {100% Science},\n"
+        r"  url = {https://example.org/100\%}," "\n"
+        "  year = {2020},\n"
+        f"{closer}\n"
+        "@article{next, author = {Next Author}, year = {2021}}\n"
+        "% @article{fake_at_eof, title = {Fake Entry}}",
+        encoding="utf-8",
+    )
+
+    entries = parse_bib_file(bib)
+
+    assert [entry["citation_key"] for entry in entries] == ["real", "next"]
+    assert entries[0]["title"] == "A 50% Improvement"
+    assert entries[0]["journal"] == "100% Science"
+    assert entries[0]["url"] == r"https://example.org/100\%"
+    assert entries[0]["year"] == 2020
+    assert entries[0]["authors"] == []
+    assert entries[1]["year"] == 2021
+
+
+def test_extract_bibtex_preserves_parentheses_and_spaces_in_keys(tmp_path):
+    version_dir = tmp_path / "v1"
+    version_dir.mkdir()
+    bib = version_dir / "refs.bib"
+    bib.write_text(
+        "@misc{Hough(1959), title = {Hough title}}\n"
+        "@misc{Hough (1959), title = {Spaced key}}\n",
+        encoding="utf-8",
+    )
+
+    entries = extract_bibtex(
+        r"\bibliography{refs}\cite{Hough(1959), Hough (1959)}",
+        version_dir,
+    )
+
+    assert [entry["citation_key"] for entry in entries] == ["Hough(1959)", "Hough (1959)"]
+    assert [entry["title"] for entry in entries] == ["Hough title", "Spaced key"]
+
+
 def test_write_bibtex_round_trip(tmp_path):
     entries = [
         {
@@ -590,6 +636,32 @@ Oriol Vinyals, Alexander Toshev, Samy Bengio, and Dumitru Erhan.
     assert vinyals["journal"] == "Proceedings of the IEEE conference on computer vision and pattern recognition"
 
 
+def test_extract_bibitems_newblock_href_with_nested_title_braces():
+    bbl = r"""\begin{thebibliography}{1}
+\bibitem{yuksekgonul_textgrad_2024}
+Mert Yuksekgonul, Federico Bianchi, Joseph Boen, Sheng Liu, Zhi Huang, Carlos Guestrin, and James Zou. 2024.
+\newblock \href {https://doi.org/10.48550/arXiv.2406.07496} {{TextGrad}: {Automatic} "{Differentiation}" via {Text}}.
+\newblock \emph{arXiv preprint}.
+\newblock ArXiv:2406.07496 [cs].
+\end{thebibliography}
+"""
+
+    entry = extract_bibitems(bbl)[0]
+
+    assert entry["title"] == 'TextGrad: Automatic "Differentiation" via Text'
+    assert entry["authors"] == [
+        "Mert Yuksekgonul",
+        "Federico Bianchi",
+        "Joseph Boen",
+        "Sheng Liu",
+        "Zhi Huang",
+        "Carlos Guestrin",
+        "James Zou",
+    ]
+    assert entry["doi"] == "10.48550/arXiv.2406.07496"
+    assert entry["url"] == "https://doi.org/10.48550/arXiv.2406.07496"
+
+
 def test_parse_bbl_supports_amsrefs_and_keeps_unparseable_bbl(tmp_path):
     ams_bbl = tmp_path / "ams.bbl"
     ams_bbl.write_text(
@@ -746,3 +818,134 @@ def test_parse_bbl_amsrefs_multiple_author_fields(tmp_path: Path) -> None:
     result = parse_bbl_file(bbl_file)
     assert len(result) == 1
     assert result[0]["authors"] == ["Smith, A.", "Jones, B."]
+
+
+def test_aas_bibitem_splits_authors_and_maps_journal_without_guessing_title():
+    """AASTeX bỏ title khỏi .bbl: author trước năm, journal macro sau năm."""
+    latex = (
+        "\\begin{thebibliography}{}\n"
+        "\\bibitem[{{Aly} {et~al.}(2015){Aly}, {Dehnen}, {Nixon}, \\& {King}}]{aly2015}\n"
+        "{Aly}, H., {Dehnen}, W., {Nixon}, C., \\& {King}, A. 2015, \\mnras, 449, 65, "
+        "\\dodoi{10.1093/mnras/stv128}\n"
+        "\\bibitem[{{Astropy Collaboration} {et~al.}(2013)}]{2013A&A...558A..33A}\n"
+        "{Astropy Collaboration}, {Robitaille}, T.~P., {Tollerud}, E.~J., {et~al.} 2013, "
+        "\\aap, 558, A33, \\dodoi{10.1051/0004-6361/201322068}\n"
+        "\\end{thebibliography}\n"
+    )
+
+    by_key = {entry["citation_key"]: entry for entry in extract_bibitems(latex)}
+
+    aly = by_key["aly2015"]
+    assert aly["title"] is None
+    assert aly["authors"] == ["Aly, H.", "Dehnen, W.", "Nixon, C.", "King, A"]
+    assert aly["journal"] == "MNRAS"
+    assert aly["year"] == 2015
+    assert aly["doi"] == "10.1093/mnras/stv128"
+
+    astropy = by_key["2013A&A...558A..33A"]
+    assert astropy["title"] is None
+    assert astropy["authors"] == [
+        "Astropy Collaboration",
+        "Robitaille, T. P.",
+        "Tollerud, E. J.",
+    ]
+    assert astropy["journal"] == "A&A"
+
+
+def test_quoted_title_with_nested_braces_is_not_pushed_into_authors():
+    latex = (
+        "\\begin{thebibliography}{9}\n"
+        "\\bibitem{Illingworth(1988)}\n"
+        "J. Illingworth and J. Kittler, ``A survey of the {H}ough transform,'' {Computer\n"
+        "  vision, graphics, and image processing}~{\\bf 44}(1),  87--116 (1988).\n"
+        "\\end{thebibliography}\n"
+    )
+
+    entry = extract_bibitems(latex)[0]
+    assert entry["title"] == "A survey of the Hough transform"
+    assert entry["authors"] == ["J. Illingworth", "J. Kittler"]
+    assert entry["journal"] == "Computer vision, graphics, and image processing"
+    assert entry["year"] == 1988
+
+
+def test_quoted_title_ignores_escaped_quote_in_author_name():
+    r"""Dấu ``\"u`` trong tên tác giả không được nhận nhầm là dấu mở title."""
+    latex = r"""\begin{thebibliography}{9}
+\bibitem{Marichal-Hernandez(2012)}
+J.~G. Marichal-Hern{\'a}ndez, J.~P. L{\"u}ke, F.~L. Rosa, and J.~M.
+  Rodr{\'\i}guez-Ramos, ``Fast approximate 4-{D}/3-{D} discrete {R}adon
+  transform for lightfield refocusing,'' {Journal of Electronic
+  Imaging}~{\bf 21}(2),  023026--023026 (2012).
+\end{thebibliography}
+"""
+
+    entry = extract_bibitems(latex)[0]
+    assert entry["title"] == (
+        "Fast approximate 4-D/3-D discrete Radon transform for lightfield refocusing"
+    )
+    assert entry["authors"][1] == "J. P. Lüke"
+    assert entry["journal"] == "Journal of Electronic Imaging"
+
+
+def test_quoted_title_strips_leading_in_from_venue_not_apa():
+    r"""``...,'' in Venue (1959)`` không phải APA: không giữ ``in`` trong journal."""
+    latex = r"""\begin{thebibliography}{9}
+\bibitem{Hough(1959)}
+P.~V. Hough, ``Machine analysis of bubble chamber pictures,'' in International
+  Conference on High Energy Accelerators and Instrumentation, CERN,
+  1959{\nolinebreak\hspace{0.1em}},   554--556 (1959).
+\end{thebibliography}
+"""
+
+    entry = extract_bibitems(latex)[0]
+    assert entry["title"] == "Machine analysis of bubble chamber pictures"
+    assert entry["journal"] == (
+        "International Conference on High Energy Accelerators and Instrumentation, CERN"
+    )
+
+
+def test_textquotedblleft_title_is_recognized():
+    latex = (
+        "\\begin{thebibliography}{99}\n"
+        "\\bibitem {Caticha 2019}A. Caticha, \\textquotedblleft The Entropic Dynamics\n"
+        "approach to Quantum Mechanics,\\textquotedblright\\ Entropy \\textbf{21}, 943\n"
+        "(2019); arXiv.org:1908.04693.\n"
+        "\\end{thebibliography}\n"
+    )
+
+    entry = extract_bibitems(latex)[0]
+    assert entry["title"] == "The Entropic Dynamics approach to Quantum Mechanics"
+    assert entry["authors"] == ["A. Caticha"]
+    assert entry["journal"] == "Entropy"
+    assert entry["year"] == 2019
+
+
+def test_newblock_arxiv_preprint_journal_uses_specific_id():
+    bbl = r"""\begin{thebibliography}{1}
+\bibitem{yuksekgonul_textgrad_2024}
+Mert Yuksekgonul, Federico Bianchi, Joseph Boen, Sheng Liu, Zhi Huang, Carlos Guestrin, and James Zou. 2024.
+\newblock \href {https://doi.org/10.48550/arXiv.2406.07496} {{TextGrad}: {Automatic} "{Differentiation}" via {Text}}.
+\newblock \emph{arXiv preprint}.
+\newblock ArXiv:2406.07496 [cs].
+\end{thebibliography}
+"""
+
+    entry = extract_bibitems(bbl)[0]
+    assert entry["title"] == 'TextGrad: Automatic "Differentiation" via Text'
+    assert entry["journal"] == "arXiv:2406.07496"
+    assert entry["authors"] == [
+        "Mert Yuksekgonul",
+        "Federico Bianchi",
+        "Joseph Boen",
+        "Sheng Liu",
+        "Zhi Huang",
+        "Carlos Guestrin",
+        "James Zou",
+    ]
+
+
+def test_generic_reference_labels_are_not_titles():
+    assert not _is_valid_title("arXiv preprint")
+    assert not _is_valid_title("arXiv.org:1908.04693")
+    assert not _is_valid_title("Preprint")
+    assert _is_valid_title("The Entropic Dynamics approach to Quantum Mechanics")
