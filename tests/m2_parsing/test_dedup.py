@@ -90,6 +90,45 @@ def test_dedup_bibtex_title_match_requires_compatible_authors():
     assert deduplicated[0]["journal"] == "Nature"
 
 
+def test_dedup_bibtex_does_not_merge_entries_on_generic_arxiv_title():
+    entries = [
+        _entry(
+            citation_key="first",
+            title="arXiv preprint",
+            authors=["Alice Smith", "Bob Jones"],
+            year=2024,
+        ),
+        _entry(
+            citation_key="second",
+            title="arXiv preprint",
+            authors=["Bob Jones", "Carol Lee"],
+            year=2024,
+        ),
+        _entry(
+            citation_key="third",
+            title="arXiv preprint",
+            authors=["Carol Lee", "Dan Brown"],
+            year=2024,
+        ),
+    ]
+
+    deduplicated, _ = dedup_bibtex(entries)
+
+    assert [entry["citation_key"] for entry in deduplicated] == [
+        "first",
+        "second",
+        "third",
+    ]
+
+    version_deduplicated, _ = dedup_bibtex_versions({1: entries})
+
+    assert [entry["citation_key"] for entry in version_deduplicated] == [
+        "first",
+        "second",
+        "third",
+    ]
+
+
 def test_dedup_bibtex_fills_missing_year_and_authors():
     entries = [
         _entry(citation_key="a", title="Same Work", authors=[], year=None),
@@ -101,6 +140,78 @@ def test_dedup_bibtex_fills_missing_year_and_authors():
     assert len(deduplicated) == 1
     assert deduplicated[0]["authors"] == ["A. Author"]
     assert deduplicated[0]["year"] == 2019
+
+
+def test_dedup_bibtex_prefers_real_title_over_generic_label_on_same_doi():
+    entries = [
+        _entry(
+            citation_key="clean",
+            title="arXiv preprint",
+            authors=["A. Author"],
+            year=2024,
+            doi="10.1234/xyz",
+        ),
+        _entry(
+            citation_key="dirty",
+            title="A Real and Much Longer Title",
+            authors=["A. Author"],
+            year=2024,
+            doi="10.1234/XYZ",
+            journal="arXiv preprint",
+        ),
+    ]
+
+    deduplicated, _ = dedup_bibtex(entries)
+
+    assert len(deduplicated) == 1
+    assert deduplicated[0]["title"] == "A Real and Much Longer Title"
+    assert deduplicated[0]["journal"] == "arXiv preprint"
+
+
+def test_dedup_bibtex_prefers_clean_title_over_longer_polluted_title():
+    entries = [
+        _entry(
+            citation_key="clean",
+            title="A Clean Title",
+            authors=["A. Author"],
+            year=2020,
+            doi="10.1234/xyz",
+        ),
+        _entry(
+            citation_key="polluted",
+            title='A Clean Title, ``Journal of Long Venue Names\'\', 2020, 10.1234/xyz',
+            authors=["A. Author"],
+            year=2020,
+            doi="10.1234/xyz",
+        ),
+    ]
+
+    deduplicated, _ = dedup_bibtex(entries)
+
+    assert len(deduplicated) == 1
+    assert deduplicated[0]["title"] == "A Clean Title"
+
+
+def test_dedup_bibtex_cleans_author_bleed_and_duplicates():
+    entries = [
+        _entry(
+            citation_key="a",
+            title="Same Work",
+            authors=["Alice Smith", "Alice Smith", "``A Title,'' Journal"],
+            year=2020,
+        ),
+        _entry(
+            citation_key="b",
+            title="Same Work",
+            authors=["Alice Smith", "Bob Jones"],
+            year=2020,
+        ),
+    ]
+
+    deduplicated, _ = dedup_bibtex(entries)
+
+    assert len(deduplicated) == 1
+    assert deduplicated[0]["authors"] == ["Alice Smith", "Bob Jones"]
 
 
 def test_dedup_bibtex_renames_reused_key_for_different_works():
