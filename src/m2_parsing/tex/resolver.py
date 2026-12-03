@@ -127,9 +127,8 @@ def find_main_tex(
     root = Path(src_dir)
     texts: dict[Path, str] = {}
     all_texts: dict[Path, str] = {}
-    for path in sorted(root.rglob("*.tex")):
-        if not path.is_file():
-            continue
+    tex_files = (path for path in root.rglob("*") if path.suffix.lower() == ".tex" and path.is_file())
+    for path in sorted(tex_files):
         resolved = path.resolve()
         text = _read_cached(path, text_cache)
         all_texts[resolved] = text

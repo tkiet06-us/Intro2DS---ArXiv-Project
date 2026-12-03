@@ -52,9 +52,10 @@ def extract_bibtex(latex: str, version_dir: str | Path | None = None) -> list[di
             entries.extend(parse_bbl_file(bbl_path))
 
     if not entries and vdir.is_dir():
-        for tex_path in sorted(vdir.rglob("*.tex")):
-            if not tex_path.is_file():
-                continue
+        tex_files = (
+            path for path in vdir.rglob("*") if path.suffix.lower() == ".tex" and path.is_file()
+        )
+        for tex_path in sorted(tex_files):
             try:
                 content = read_tex_file(tex_path)
                 if r"\bibitem" in content:

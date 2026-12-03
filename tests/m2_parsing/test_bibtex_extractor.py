@@ -722,6 +722,20 @@ _BBL = (
 )
 
 
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [("refs.BiB", "@misc{k1, title={Title}}"), ("main.BBL", _BBL), ("refs.TeX", _BBL)],
+)
+def test_extract_bibtex_discovers_mixed_case_extensions(tmp_path, name, content):
+    nested = tmp_path / "source"
+    nested.mkdir()
+    (nested / name).write_text(content, encoding="utf-8")
+
+    entries = extract_bibtex("", tmp_path)
+
+    assert [entry["citation_key"] for entry in entries] == ["k1"]
+
+
 def test_convert_bbl_does_not_overwrite_existing_refs_bib(tmp_path):
     (tmp_path / "main.bbl").write_text(_BBL)
     original = "@inproceedings{k1,\n  title = {T},\n  booktitle = {Proc},\n  pages = {1--2}\n}\n"

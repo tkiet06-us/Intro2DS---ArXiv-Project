@@ -194,7 +194,11 @@ def find_bbl_files(version_dir: Path) -> list[Path]:
     """Tìm các file ``.bbl`` trong thư mục nguồn của version."""
     if not version_dir.is_dir():
         return []
-    return sorted(path.resolve() for path in version_dir.rglob("*.bbl") if path.is_file())
+    return sorted(
+        path.resolve()
+        for path in version_dir.rglob("*")
+        if path.suffix.lower() == ".bbl" and path.is_file()
+    )
 
 
 def parse_bbl_file(path: str | Path) -> list[dict]:
@@ -231,7 +235,11 @@ def find_bib_files(latex: str, version_dir: Path) -> list[Path]:
             logger.warning("%s: không tìm thấy file .bib được tham chiếu: %s", version_dir, name)
 
     if not paths and version_dir.is_dir():
-        paths = sorted(path.resolve() for path in version_dir.rglob("*.bib") if path.is_file())
+        paths = sorted(
+            path.resolve()
+            for path in version_dir.rglob("*")
+            if path.suffix.lower() == ".bib" and path.is_file()
+        )
     return paths
 
 
