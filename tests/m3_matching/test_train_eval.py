@@ -78,7 +78,7 @@ POOLS = {"2310.12345": ["1706.03762", "1810.04805", "1409.0473", "1512.03385", "
 
 
 def _row(aid, part, key, gt, *c):
-    return E.PredictionRow(aid, part, key, gt, c)
+    return E.make_prediction(aid, part, key, gt, c)
 
 
 def test_predictions_roundtrip_schema(tmp_path):
@@ -90,28 +90,65 @@ def test_predictions_roundtrip_schema(tmp_path):
     E.write_predictions(path, rows, POOLS, {"2310.12345": "test", "hep-th/9901001": "valid", "2401.00001": "train"})
     schema = pq.read_table(path).schema
     assert schema.names == ["arxiv_id", "partition", "citation_key", "groundtruth_arxiv_id"] + [f"cand_{i}" for i in range(1, 6)]
-    assert [f.nullable for f in schema] == [False, False, False] + [True] * 6      # 6.1.6
+    assert schema.equals(E.PREDICTIONS_SCHEMA)                                     # đúng src.schemas
+    assert [f.nullable for f in schema] == [False, True, False] + [True] * 6
     assert pa.types.is_dictionary(schema.field("partition").type)
     assert schema.field("partition").type.index_type == pa.int8()
     assert pq.read_table(path).to_pydict()["cand_1"][3] is None                   # pool rỗng -> null
+    assert E.prediction_candidates(rows[2]) == ["1706.03762", None, None, None, None]
 
 
-@pytest.mark.parametrize("bad, fragment", [
-    (_row("2310.12345", "test", "a", None, "1706.03762", "1706.03762", "1810.04805", "1409.0473", "1512.03385"), "trùng"),
-    (_row("2310.12345", "test", "a", None, "1706.03762", None, "1810.04805", "1409.0473", "1512.03385"), "khoảng trống"),
-    (_row("2310.12345", "test", "a", None, "1706.03762", "1810.04805"), "cần 5"),               # thiếu ứng viên dù pool đủ
-    (_row("2310.12345", "test", "a", None, "9999.99999", "1810.04805", "1409.0473", "1512.03385", "1412.6980"), "ngoài pool"),
-    (_row("2310.12345", "test", "a", "9999.99999", "1706.03762", "1810.04805", "1409.0473", "1512.03385", "1412.6980"), "groundtruth"),
-    (_row("2401.00001", "test", "a", None, "1706.03762"), "ngoài pool"),                       # pool rỗng phải toàn null
-    (_row("hep-th/9901001", "test", "a", None, "1706.03762"), "split.json"),                   # partition lệch split
+def test_predictions_json_roundtrip(tmp_path):
+    import json
+    rows = [_row("2310.12345", "test", "a", "1706.03762", *POOLS["2310.12345"][:5]),
+            _row("hep-th/9901001", "valid", "c", None, "1706.03762"),
+            _row("2401.00001", "train", "d", None)]
+    table = E.write_predictions(tmp_path / "p.parquet", rows, POOLS)
+    path = E.write_predictions_json(tmp_path / "out" / "p.json", table)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert [list(r) for r in data] == [E.PREDICTIONS_SCHEMA.names] * 3           # đủ 9 cột, đúng thứ tự
+    assert data[1]["partition"] == "valid" and data[1]["cand_2"] is None and data[2]["groundtruth_arxiv_id"] is None
+    assert E.read_predictions_json(path) == rows                                    # đọc lại khớp từng dòng
+    assert E.read_predictions_json(E.write_predictions_json(tmp_path / "q.json", rows, indent=1)) == rows
+
+
+def test_predictions_schema_is_the_shared_one():
+    from src.schemas import PARQUET_SCHEMAS, Prediction
+    assert E.PREDICTIONS_SCHEMA is PARQUET_SCHEMAS["predictions"] and E.Prediction is Prediction
+
+
+@pytest.mark.parametrize("cands, fragment", [
+    (("1706.03762", "1706.03762", "1810.04805"), "trùng"),
+    (("1706.03762", None, "1810.04805"), "nằm giữa"),
+    (("1706.03762v2",), "không hợp lệ"),
+    (tuple(POOLS["2310.12345"]), "> 5"),
 ])
-def test_prediction_constraints_detected(bad, fragment, tmp_path):
+def test_prediction_row_rules_come_from_schema_model(cands, fragment):
+    with pytest.raises(ValueError, match=fragment):
+        _row("2310.12345", "test", "a", None, *cands)
+
+
+@pytest.mark.parametrize("args, fragment", [
+    (("2310.12345", "test", "a", None, "1706.03762", "1810.04805"), "cần 5"),               # thiếu ứng viên dù pool đủ
+    (("2310.12345", "test", "a", None, "9999.99999", "1810.04805", "1409.0473", "1512.03385", "1412.6980"), "ngoài pool"),
+    (("2310.12345", "test", "a", "9999.99999", "1706.03762", "1810.04805", "1409.0473", "1512.03385", "1412.6980"), "groundtruth"),
+    (("2401.00001", "test", "a", None, "1706.03762"), "ngoài pool"),                       # pool rỗng phải toàn null
+    (("hep-th/9901001", "test", "a", None, "1706.03762"), "split.json"),                   # partition lệch split
+])
+def test_prediction_constraints_detected(args, fragment, tmp_path):
+    bad = _row(*args)
     split = {"2310.12345": "test", "hep-th/9901001": "valid", "2401.00001": "train"}
     errors = E.validate_predictions(E.predictions_table([bad]), POOLS, split)
     assert any(fragment in e for e in errors), errors
     with pytest.raises(ValueError):
         E.write_predictions(tmp_path / "x.parquet", [bad], POOLS, split)
     assert not (tmp_path / "x.parquet").exists()
+
+
+def test_validate_reuses_schema_row_rules_on_external_tables():
+    good = E.predictions_table([_row("2310.12345", "test", "a", None, *POOLS["2310.12345"][:5])])
+    gap = good.set_column(5, "cand_2", pa.array([None], pa.string()))               # lỗ hổng giữa cand_1 và cand_3
+    assert any("nằm giữa" in e for e in E.validate_predictions(gap, POOLS))
 
 
 def test_duplicate_key_and_null_in_required_column_detected():

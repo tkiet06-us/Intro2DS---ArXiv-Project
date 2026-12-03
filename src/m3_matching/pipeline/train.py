@@ -31,11 +31,12 @@ from src.m3_matching.evaluation import (  # noqa: F401
     PARTITIONS,
     SOURCES,
     K,
-    PredictionRow,
+    Prediction,
     compare_with_baseline,
     evaluate_ranking,
     format_results_table,
     is_valid_arxiv_id,
+    make_prediction,
     mrr_at_k,
     mrr_report,
     write_predictions,
@@ -111,9 +112,9 @@ def lopo_manual(spec: ModelSpec, policy: TrainPolicy, train_papers: Sequence[Pap
 
 
 def predict_rows(model: MatchingModel, filled: bool, papers: Sequence[Paper],
-                 k: int = K) -> list[PredictionRow]:
+                 k: int = K) -> list[Prediction]:
     """Một dòng cho MỌI entry của mỗi bài (kể cả entry chưa gán nhãn, groundtruth null)."""
-    out: list[PredictionRow] = []
+    out: list[Prediction] = []
     for p in papers:
         if not p.entries:
             continue
@@ -123,8 +124,7 @@ def predict_rows(model: MatchingModel, filled: bool, papers: Sequence[Paper],
         for i, entry in enumerate(p.entries):
             rec = labels.get(entry.citation_key)
             gt = rec.groundtruth if rec is not None and rec.status == MATCHED else None
-            cands = tuple(None if c is None else str(c) for c in ids[i])
-            out.append(PredictionRow(p.arxiv_id, p.partition, entry.citation_key, gt, cands))
+            out.append(make_prediction(p.arxiv_id, p.partition, entry.citation_key, gt, ids[i]))
     return out
 
 
