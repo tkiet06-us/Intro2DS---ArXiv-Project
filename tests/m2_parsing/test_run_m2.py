@@ -16,7 +16,13 @@ import pytest
 import yaml
 
 from src.common.utils_io import append_jsonl, iter_jsonl, read_json
-from src.m2_parsing import bibtex_extractor, dedup, latex_cleanup, run_m2, tree_builder
+from src.m2_parsing import run_m2
+from src.m2_parsing.bibtex import writer as bibtex_extractor
+from src.m2_parsing.dedup import bibtex as bibtex_dedup
+from src.m2_parsing.dedup import fulltext as fulltext_dedup
+from src.m2_parsing.pipeline import checkpoint, cli, processor, report, worker
+from src.m2_parsing.tex import cleanup as latex_cleanup
+from src.m2_parsing.tree import builder as tree_builder
 
 MOCK = Path(__file__).resolve().parents[1] / "mock_data"
 
@@ -216,16 +222,16 @@ def test_validate_id_range_rejects_mixed_or_different_archives():
 
 def test_validate_rejects_bad_range_and_limit():
     parser = run_m2.build_parser()
-    assert run_m2._validate(parser.parse_args(["--id_start", "2506.00788", "--id_end", "2506.00787"]))
-    assert run_m2._validate(parser.parse_args(["--id_start", "bad", "--id_end", "2506.00787"]))
-    assert run_m2._validate(
+    assert run_m2.validate_args(parser.parse_args(["--id_start", "2506.00788", "--id_end", "2506.00787"]))
+    assert run_m2.validate_args(parser.parse_args(["--id_start", "bad", "--id_end", "2506.00787"]))
+    assert run_m2.validate_args(
         parser.parse_args(["--id_start", "hep-th/9901001", "--id_end", "2506.00788"])
     )
-    assert run_m2._validate(
+    assert run_m2.validate_args(
         parser.parse_args(["--id_start", "2506.00788", "--id_end", "2506.05787", "--limit", "0"])
     )
     ok = parser.parse_args(["--id_start", "2502.18235", "--id_end", "2503.01913"])
-    assert run_m2._validate(ok) is None
+    assert run_m2.validate_args(ok) is None
 
 
 # ---------------------------------------------------------------------------
@@ -236,7 +242,7 @@ def test_validate_rejects_bad_range_and_limit():
 def test_process_paper_writes_hierarchy_and_bib(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["2310-12345"])
     out = tmp_path / "processed"
-    result = run_m2.process_paper_m2(papers / "2310-12345", "2310.12345", _settings(), out)
+    result = processor.process_paper_m2(papers / "2310-12345", "2310.12345", _settings(), out)
     assert result.status == run_m2.STATUS_OK
     assert (result.n_versions, result.n_versions_done) == (2, 2)
     folder = out / "2310-12345"
@@ -249,7 +255,7 @@ def test_process_paper_writes_hierarchy_and_bib(tmp_path):
 
 def test_process_paper_empty_record_when_no_version(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["2402-99999"])
-    result = run_m2.process_paper_m2(
+    result = processor.process_paper_m2(
         papers / "2402-99999", "2402.99999", _settings(), tmp_path / "out"
     )
     assert result.status == run_m2.STATUS_EMPTY
@@ -259,7 +265,7 @@ def test_process_paper_empty_record_when_no_version(tmp_path):
 def test_process_paper_old_id_follows_input(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["hep-th_9901001"])
     out = tmp_path / "out"
-    result = run_m2.process_paper_m2(papers / "hep-th_9901001", "hep-th/9901001", _settings(), out)
+    result = processor.process_paper_m2(papers / "hep-th_9901001", "hep-th/9901001", _settings(), out)
     assert result.status == run_m2.STATUS_OK
     payload = read_json(out / "hep-th_9901001" / "hierarchy.json")
     assert any("Strings are fun" in text for text in payload["elements"].values())
@@ -268,7 +274,7 @@ def test_process_paper_old_id_follows_input(tmp_path):
 def test_process_paper_without_metadata_still_ok(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["2310-12345"])
     (papers / "2310-12345" / "metadata.json").unlink()
-    result = run_m2.process_paper_m2(
+    result = processor.process_paper_m2(
         papers / "2310-12345", "2310.12345", _settings(), tmp_path / "out"
     )
     assert result.status == run_m2.STATUS_OK
@@ -281,14 +287,14 @@ def test_process_paper_include_cycle_terminates(tmp_path):
         "\\documentclass{article}\n\\begin{document}\nCYCLE_MARK\n\\input{main}\n\\end{document}\n",
         encoding="utf-8",
     )
-    result = run_m2.process_paper_m2(paper, "2506.00001", _settings(), tmp_path / "out")
+    result = processor.process_paper_m2(paper, "2506.00001", _settings(), tmp_path / "out")
     assert result.status == run_m2.STATUS_OK
 
 
 def test_process_paper_degraded_when_large(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["2310-12345"])
     settings = _settings(max_tex_bytes=10, max_tex_bytes_skip=10_000_000)
-    result = run_m2.process_paper_m2(papers / "2310-12345", "2310.12345", settings, tmp_path / "out")
+    result = processor.process_paper_m2(papers / "2310-12345", "2310.12345", settings, tmp_path / "out")
     assert result.status == run_m2.STATUS_OK
     assert result.degraded is True
     assert result.n_duplicate_nodes_merged == 0  # bỏ dedup_fulltext ở chế độ nhẹ
@@ -297,7 +303,7 @@ def test_process_paper_degraded_when_large(tmp_path):
 def test_process_paper_skipped_when_too_large(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["2310-12345"])
     settings = _settings(max_tex_bytes=5, max_tex_bytes_skip=10)
-    result = run_m2.process_paper_m2(papers / "2310-12345", "2310.12345", settings, tmp_path / "out")
+    result = processor.process_paper_m2(papers / "2310-12345", "2310.12345", settings, tmp_path / "out")
     assert result.status == run_m2.STATUS_SKIPPED_LARGE
 
 
@@ -307,7 +313,7 @@ def test_process_paper_failed_does_not_write_outputs(tmp_path, monkeypatch):
     out = tmp_path / "out"
 
     # Lần đầu thành công: có output hợp lệ.
-    assert run_m2.process_paper_m2(paper, "2310.12345", _settings(), out).status == run_m2.STATUS_OK
+    assert processor.process_paper_m2(paper, "2310.12345", _settings(), out).status == run_m2.STATUS_OK
     folder = out / "2310-12345"
     assert (folder / "hierarchy.json").exists()
 
@@ -316,7 +322,7 @@ def test_process_paper_failed_does_not_write_outputs(tmp_path, monkeypatch):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(tree_builder, "build_tree", boom)
-    failed = run_m2.process_paper_m2(paper, "2310.12345", _settings(), out)
+    failed = processor.process_paper_m2(paper, "2310.12345", _settings(), out)
     assert failed.status == run_m2.STATUS_FAILED
     assert not (folder / "hierarchy.json").exists()
     assert not (folder / "refs.bib").exists()
@@ -325,14 +331,14 @@ def test_process_paper_failed_does_not_write_outputs(tmp_path, monkeypatch):
 def test_process_paper_empty_record_writes_nothing(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["2402-99999"])
     out = tmp_path / "out"
-    result = run_m2.process_paper_m2(papers / "2402-99999", "2402.99999", _settings(), out)
+    result = processor.process_paper_m2(papers / "2402-99999", "2402.99999", _settings(), out)
     assert result.status == run_m2.STATUS_EMPTY
     assert not (out / "2402-99999" / "hierarchy.json").exists()
 
 
 def test_process_paper_truncates_tree_over_max_nodes(tmp_path):
     papers = _copy_papers(tmp_path / "raw", ["2310-12345"])
-    result = run_m2.process_paper_m2(
+    result = processor.process_paper_m2(
         papers / "2310-12345", "2310.12345", _settings(max_nodes=1), tmp_path / "out"
     )
     assert result.status == run_m2.STATUS_OK
@@ -355,12 +361,14 @@ def test_cleanup_runs_before_dedup(tmp_path, monkeypatch):
         tree_builder, "build_tree", _spy("tree", tree_builder.build_tree, order)
     )
     monkeypatch.setattr(
-        dedup,
+        bibtex_dedup,
         "dedup_bibtex_versions",
-        _spy("dedup_bibtex_versions", dedup.dedup_bibtex_versions, order),
+        _spy("dedup_bibtex_versions", bibtex_dedup.dedup_bibtex_versions, order),
     )
-    monkeypatch.setattr(dedup, "dedup_fulltext", _spy("dedup_fulltext", dedup.dedup_fulltext, order))
-    run_m2.process_paper_m2(papers / "2310-12345", "2310.12345", _settings(), tmp_path / "out")
+    monkeypatch.setattr(
+        fulltext_dedup, "dedup_fulltext", _spy("dedup_fulltext", fulltext_dedup.dedup_fulltext, order)
+    )
+    processor.process_paper_m2(papers / "2310-12345", "2310.12345", _settings(), tmp_path / "out")
     assert order.index("bibtex") < order.index("cleanup")
     assert "normalize" not in order  # cleanup_latex đã chuẩn hóa toán
     # Dedup BibTeX chạy trước khi dựng cây; rewrite citation theo từng version nằm trong tree.
@@ -404,19 +412,19 @@ def test_process_paper_rewrites_citations_per_version(tmp_path, monkeypatch, deg
     monkeypatch.setattr(bibtex_extractor, "extract_bibtex", fake_extract_bibtex)
 
     fulltext_maps: list = []
-    original_fulltext = dedup.dedup_fulltext
+    original_fulltext = fulltext_dedup.dedup_fulltext
 
     def spy_fulltext(payload, citation_key_map=None, **kwargs):
         fulltext_maps.append(citation_key_map)
         return original_fulltext(payload, citation_key_map, **kwargs)
 
-    monkeypatch.setattr(dedup, "dedup_fulltext", spy_fulltext)
+    monkeypatch.setattr(fulltext_dedup, "dedup_fulltext", spy_fulltext)
 
     settings = _settings(
         max_tex_bytes=10 if degraded else 1_000_000,
         max_tex_bytes_skip=10_000_000,
     )
-    result = run_m2.process_paper_m2(paper, "2310.12345", settings, tmp_path / "out")
+    result = processor.process_paper_m2(paper, "2310.12345", settings, tmp_path / "out")
 
     assert result.status == run_m2.STATUS_OK
     assert result.degraded is degraded
@@ -480,13 +488,13 @@ def test_resume_skips_done_papers_and_merges_summary(tmp_path, monkeypatch):
     _copy_papers(tmp_path / "raw", NEW_ID_PAPERS)
     args = _args(tmp_path, _write_config(tmp_path))
     calls: list[str] = []
-    real_process = run_m2.process_paper_m2
+    real_process = processor.process_paper_m2
 
     def counting(*call_args, **call_kwargs):
         calls.append(call_args[1])
         return real_process(*call_args, **call_kwargs)
 
-    monkeypatch.setattr(run_m2, "process_paper_m2", counting)
+    monkeypatch.setattr(processor, "process_paper_m2", counting)
     assert run_m2.run_stage(args) == run_m2.EXIT_OK
     assert len(calls) == 3
     assert run_m2.run_stage(args) == run_m2.EXIT_OK
@@ -503,13 +511,13 @@ def test_no_resume_reruns_everything(tmp_path, monkeypatch):
     _copy_papers(tmp_path / "raw", NEW_ID_PAPERS)
     args = _args(tmp_path, _write_config(tmp_path))
     calls: list[str] = []
-    real_process = run_m2.process_paper_m2
+    real_process = processor.process_paper_m2
 
     def counting(*call_args, **call_kwargs):
         calls.append(call_args[1])
         return real_process(*call_args, **call_kwargs)
 
-    monkeypatch.setattr(run_m2, "process_paper_m2", counting)
+    monkeypatch.setattr(processor, "process_paper_m2", counting)
     run_m2.run_stage(args)
     args.no_resume = True
     assert run_m2.run_stage(args) == run_m2.EXIT_OK
@@ -537,13 +545,13 @@ def test_retry_failed_reprocesses_only_failed_papers(tmp_path, monkeypatch):
     # Sửa lỗi rồi bật --retry_failed: chỉ bài failed được chạy lại, không cần --no_resume.
     broken["on"] = False
     calls: list[str] = []
-    real_process = run_m2.process_paper_m2
+    real_process = processor.process_paper_m2
 
     def counting(*call_args, **call_kwargs):
         calls.append(call_args[1])
         return real_process(*call_args, **call_kwargs)
 
-    monkeypatch.setattr(run_m2, "process_paper_m2", counting)
+    monkeypatch.setattr(processor, "process_paper_m2", counting)
     args.retry_failed = True
     assert run_m2.run_stage(args) == run_m2.EXIT_OK
     assert calls == ["2401.00001"]
@@ -554,15 +562,15 @@ def test_retry_failed_reprocesses_only_failed_papers(tmp_path, monkeypatch):
 def test_resume_skip_honors_retry_failed():
     failed = {"status": run_m2.STATUS_FAILED}
     ok = {"status": run_m2.STATUS_OK}
-    assert run_m2._resume_skip(failed) is True
-    assert run_m2._resume_skip(failed, retry_failed=True) is False
-    assert run_m2._resume_skip(ok, retry_failed=True) is True
+    assert checkpoint.resume_skip(failed) is True
+    assert checkpoint.resume_skip(failed, retry_failed=True) is False
+    assert checkpoint.resume_skip(ok, retry_failed=True) is True
 
 
 def test_flush_checkpoint_continues_after_write_error(tmp_path, monkeypatch):
     path = tmp_path / "checkpoint.jsonl"
     calls = {"n": 0}
-    real_append = run_m2.append_jsonl
+    real_append = checkpoint.append_jsonl
 
     def flaky(target, record):
         calls["n"] += 1
@@ -570,8 +578,8 @@ def test_flush_checkpoint_continues_after_write_error(tmp_path, monkeypatch):
             raise OSError("disk full")
         return real_append(target, record)
 
-    monkeypatch.setattr(run_m2, "append_jsonl", flaky)
-    run_m2._flush_checkpoint(path, [{"arxiv_id": "a"}, {"arxiv_id": "b"}])
+    monkeypatch.setattr(checkpoint, "append_jsonl", flaky)
+    checkpoint.flush_checkpoint(path, [{"arxiv_id": "a"}, {"arxiv_id": "b"}])
     lines = path.read_text(encoding="utf-8").splitlines()
     assert len(lines) == 1
     assert '"arxiv_id": "b"' in lines[0]
@@ -592,8 +600,8 @@ def test_load_checkpoint_filters_by_range_and_stage(tmp_path):
     append_jsonl(path, {"stage": "m2", "id_start": "A", "id_end": "B", "arxiv_id": "2310.12345"})
     append_jsonl(path, {"stage": "m1", "id_start": "A", "id_end": "B", "arxiv_id": "2310.99999"})
     append_jsonl(path, {"stage": "m2", "id_start": "X", "id_end": "Y", "arxiv_id": "2310.88888"})
-    assert list(run_m2.load_checkpoint(path, "A", "B")) == ["2310.12345"]
-    assert run_m2.load_checkpoint(tmp_path / "khong-co.jsonl", "A", "B") == {}
+    assert list(checkpoint.load_checkpoint(path, "A", "B")) == ["2310.12345"]
+    assert checkpoint.load_checkpoint(tmp_path / "khong-co.jsonl", "A", "B") == {}
 
 
 def test_process_range_flushes_checkpoint_when_interrupted(tmp_path, monkeypatch):
@@ -601,7 +609,7 @@ def test_process_range_flushes_checkpoint_when_interrupted(tmp_path, monkeypatch
     paths = run_m2.M2Paths.build("t", tmp_path / "raw", tmp_path / "processed", tmp_path / "reports")
     paths.papers_out.mkdir(parents=True, exist_ok=True)
     papers = run_m2.list_papers_in_range(paths.papers_in, "2310.00001", "2402.99999")
-    context = run_m2._RangeContext(
+    context = cli.RangeContext(
         paths=paths,
         settings=_settings(),
         id_start="2310.00001",
@@ -609,7 +617,7 @@ def test_process_range_flushes_checkpoint_when_interrupted(tmp_path, monkeypatch
         checkpoint_every=1,
         profiler=None,
     )
-    real_process_one = run_m2._process_one
+    real_process_one = cli.process_one
     seen = {"n": 0}
 
     def interrupting(*call_args, **call_kwargs):
@@ -618,11 +626,11 @@ def test_process_range_flushes_checkpoint_when_interrupted(tmp_path, monkeypatch
             raise KeyboardInterrupt
         return real_process_one(*call_args, **call_kwargs)
 
-    monkeypatch.setattr(run_m2, "_process_one", interrupting)
-    results, resumed, interrupted = run_m2._process_range(context, papers, {})
+    monkeypatch.setattr(cli, "process_one", interrupting)
+    results, resumed, interrupted = cli.process_range(context, papers, {})
     assert interrupted is True
     assert (len(results), resumed) == (1, 0)
-    assert list(run_m2.load_checkpoint(paths.checkpoint, "2310.00001", "2402.99999")) == [
+    assert list(checkpoint.load_checkpoint(paths.checkpoint, "2310.00001", "2402.99999")) == [
         "2310.12345"
     ]
 
@@ -635,62 +643,62 @@ def test_process_range_flushes_checkpoint_when_interrupted(tmp_path, monkeypatch
 def test_process_one_handles_timeout_and_unexpected_error(tmp_path):
     settings = _settings()
     timeout_worker = SimpleNamespace(run=lambda *a, **k: None)
-    timed_out = run_m2._process_one(timeout_worker, tmp_path, "2506.00001", settings, tmp_path)
+    timed_out = cli.process_one(timeout_worker, tmp_path, "2506.00001", settings, tmp_path)
     assert timed_out.status == run_m2.STATUS_TIMEOUT
 
     def explode(*_args, **_kwargs):
         raise RuntimeError("worker down")
 
     error_worker = SimpleNamespace(run=explode)
-    failed = run_m2._process_one(error_worker, tmp_path, "2506.00002", settings, tmp_path)
+    failed = cli.process_one(error_worker, tmp_path, "2506.00002", settings, tmp_path)
     assert failed.status == run_m2.STATUS_FAILED
     assert failed.stage == "process"
 
 
 def test_paper_worker_recovers_after_timeout(tmp_path):
     settings = run_m2.M2Settings(use_worker=True)
-    worker = run_m2.PaperWorker(settings, target=_hanging_worker)
+    w = worker.PaperWorker(settings, target=_hanging_worker)
     try:
-        first = worker.run(tmp_path, "2506.00001", tmp_path, timeout=30.0)
+        first = w.run(tmp_path, "2506.00001", tmp_path, timeout=30.0)
         assert first == {"arxiv_id": "2506.00001", "status": run_m2.STATUS_OK}
-        assert worker.run(tmp_path, "2506.00002-hang", tmp_path, timeout=1.0) is None
-        again = worker.run(tmp_path, "2506.00003", tmp_path, timeout=30.0)
+        assert w.run(tmp_path, "2506.00002-hang", tmp_path, timeout=1.0) is None
+        again = w.run(tmp_path, "2506.00003", tmp_path, timeout=30.0)
         assert again == {"arxiv_id": "2506.00003", "status": run_m2.STATUS_OK}
     finally:
-        worker.close()
+        w.close()
 
 
 def test_paper_worker_recovers_after_crash(tmp_path):
     settings = run_m2.M2Settings(use_worker=True)
-    worker = run_m2.PaperWorker(settings, target=_crashing_worker)
+    w = worker.PaperWorker(settings, target=_crashing_worker)
     try:
-        crashed = worker.run(tmp_path, "2506.00001-die", tmp_path, timeout=30.0)
+        crashed = w.run(tmp_path, "2506.00001-die", tmp_path, timeout=30.0)
         assert crashed["status"] == run_m2.STATUS_FAILED
         assert crashed["stage"] == "worker"
         # Worker chết không được làm hỏng các bài sau.
-        again = worker.run(tmp_path, "2506.00002", tmp_path, timeout=30.0)
+        again = w.run(tmp_path, "2506.00002", tmp_path, timeout=30.0)
         assert again == {"arxiv_id": "2506.00002", "status": run_m2.STATUS_OK}
     finally:
-        worker.close()
+        w.close()
 
 
 def test_validate_rejects_non_positive_workers(tmp_path):
     args = _args(tmp_path, _write_config(tmp_path), workers=0)
-    assert run_m2._validate(args) == "--workers phai > 0"
+    assert run_m2.validate_args(args) == "--workers phai > 0"
 
 
 def test_effective_workers_caps_by_cpu_and_no_worker(monkeypatch):
-    monkeypatch.setattr(run_m2.multiprocessing, "cpu_count", lambda: 8)
+    monkeypatch.setattr(worker.multiprocessing, "cpu_count", lambda: 8)
     settings = run_m2.M2Settings(use_worker=True, n_workers=4)
-    assert run_m2._effective_workers(settings) == 4
-    assert run_m2._pool_size(settings, 2) == 2  # không spawn thừa worker
-    assert run_m2._effective_workers(settings.model_copy(update={"n_workers": 99})) == 7
-    assert run_m2._effective_workers(settings.model_copy(update={"use_worker": False})) == 0
+    assert worker.effective_workers(settings) == 4
+    assert worker.pool_size(settings, 2) == 2  # không spawn thừa worker
+    assert worker.effective_workers(settings.model_copy(update={"n_workers": 99})) == 7
+    assert worker.effective_workers(settings.model_copy(update={"use_worker": False})) == 0
 
 
 def test_paper_worker_pool_keeps_input_order(tmp_path):
     settings = run_m2.M2Settings(use_worker=True, n_workers=2)
-    pool = run_m2.PaperWorkerPool(settings, 2, target=_slow_worker)
+    pool = worker.PaperWorkerPool(settings, 2, target=_slow_worker)
     try:
         pool.submit(0, tmp_path, "2506.00001-slow", tmp_path)
         pool.submit(1, tmp_path, "2506.00002", tmp_path)
@@ -708,7 +716,7 @@ def test_process_range_pool_resume_keeps_checkpoint_order(tmp_path, monkeypatch)
     paths = run_m2.M2Paths.build("t", tmp_path / "raw", tmp_path / "processed", tmp_path / "reports")
     paths.papers_out.mkdir(parents=True, exist_ok=True)
     papers = run_m2.list_papers_in_range(paths.papers_in, "2310.00001", "2402.99999")
-    context = run_m2._RangeContext(
+    context = cli.RangeContext(
         paths=paths,
         settings=run_m2.M2Settings(use_worker=True, n_workers=3),
         id_start="2310.00001",
@@ -716,17 +724,17 @@ def test_process_range_pool_resume_keeps_checkpoint_order(tmp_path, monkeypatch)
         checkpoint_every=1,
         profiler=None,
     )
-    done = {"2401.00001": run_m2._checkpoint_record(
+    done = {"2401.00001": checkpoint.checkpoint_record(
         "2310.00001", "2402.99999",
         run_m2.PaperResult(arxiv_id="2401.00001", status=run_m2.STATUS_OK),
     )}
     monkeypatch.setattr(
-        run_m2, "PaperWorker", lambda settings, target=None: _FakeWorker(_slow_worker)
+        worker, "PaperWorker", lambda settings, target=None: _FakeWorker(_slow_worker)
     )
-    results, resumed, interrupted = run_m2._process_range(context, papers, done)
+    results, resumed, interrupted = cli.process_range(context, papers, done)
     assert interrupted is False and resumed == 1
     assert [result.arxiv_id for result in results] == [arxiv_id for arxiv_id, _ in papers]
-    assert list(run_m2.load_checkpoint(paths.checkpoint, "2310.00001", "2402.99999")) == [
+    assert list(checkpoint.load_checkpoint(paths.checkpoint, "2310.00001", "2402.99999")) == [
         arxiv_id for arxiv_id, _ in papers if arxiv_id != "2401.00001"
     ]
 
@@ -788,9 +796,9 @@ def test_run_stage_worker_crash_recovery_e2e(monkeypatch, tmp_path):
         id_end="2506.00100",
         no_worker=False,
     )
-    orig_worker = run_m2.PaperWorker
+    orig_worker = worker.PaperWorker
     monkeypatch.setattr(
-        run_m2,
+        worker,
         "PaperWorker",
         lambda settings, target=None: orig_worker(settings, target=_crashing_worker),
     )
@@ -826,14 +834,14 @@ def test_build_summary_ratios_and_resume_flags():
         n_bib_after=3,
     )
     profile = {"wall_seconds": 1.0, "n_papers": 1, "n_refs_total": 5, "n_refs_co_arxiv_id_total": 2}
-    summary = run_m2.build_summary(args, settings, [result], 0, profile)
+    summary = report.build_summary(args, settings, [result], 0, profile)
     assert "n_refs_total" not in summary
     assert "n_refs_co_arxiv_id_total" not in summary
     assert summary["bib_dedup_ratio"] == 0.25
     assert summary["success_rate"] == 1.0
     assert summary["max_tree_depth"] == 2
     assert summary["is_resumed_run"] is False
-    empty = run_m2.build_summary(args, settings, [], 0, {})
+    empty = report.build_summary(args, settings, [], 0, {})
     assert empty["success_rate"] is None
     assert empty["bib_dedup_ratio"] is None
 
@@ -857,7 +865,7 @@ def test_build_summary_partial_truncated_and_tree_denominator():
         ),
         run_m2.PaperResult(arxiv_id="2506.00791", status=run_m2.STATUS_TIMEOUT),
     ]
-    summary = run_m2.build_summary(args, settings, results, 0, {})
+    summary = report.build_summary(args, settings, results, 0, {})
     assert summary["n_partial"] == 1
     assert summary["n_truncated"] == 1
     assert summary["n_timeout"] == 1

@@ -1,12 +1,10 @@
-"""Unit tests cho ``src.m2_parsing.bibtex_extractor`` (dùng tests/mock_data)."""
+"""Unit tests cho ``src.m2_parsing.bibtex`` (dùng tests/mock_data)."""
 
 from pathlib import Path
 
 import pytest
 
-from src.m2_parsing.bibtex_extractor import (
-    _is_valid_title,
-    _latex_to_text,
+from src.m2_parsing.bibtex import (
     convert_bbl_to_bib,
     extract_bibitems,
     extract_bibtex,
@@ -15,7 +13,9 @@ from src.m2_parsing.bibtex_extractor import (
     parse_bib_file,
     write_bibtex,
 )
-from src.m2_parsing.latex_parser import resolve_paper
+from src.m2_parsing.bibtex.fields import is_valid_title as _is_valid_title
+from src.m2_parsing.bibtex.text import latex_to_text as _latex_to_text
+from src.m2_parsing.tex.resolver import resolve_paper
 
 MOCK_DATA = Path(__file__).resolve().parents[1] / "mock_data"
 
