@@ -14,7 +14,9 @@ from src.m3_matching.modeling.matching_model.base import MatchingModel
 
 
 class FeatureRankBaseline(MatchingModel):
-    """Naive baseline: xếp ứng viên theo một cột feature (mặc định ``title_lev_sim``), không huấn luyện.
+    """Naive baseline: xếp ứng viên theo một cột feature, không huấn luyện.
+
+    Mặc định ``title_lev_sim`` (= ``features.PRIMARY_TITLE_FEATURE``; giữ hai nơi đồng bộ).
 
     Cặp có feature NaN xếp sau cùng; hòa điểm theo ``ref_arxiv_id`` tăng dần.
     """

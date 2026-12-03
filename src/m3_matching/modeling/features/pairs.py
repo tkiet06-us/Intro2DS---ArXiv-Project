@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date, timedelta
 
 from rapidfuzz import fuzz
 
-from src.m3_matching.modeling.features.schema import NAN, YEAR_DIFF_CAP
+from src.m3_matching.modeling.features.citation import EntryContext, capitalized_names
+from src.m3_matching.modeling.features.schema import NAN, TEMPORAL_GRACE_DAYS, YEAR_DIFF_CAP
 from src.m3_matching.modeling.features.similarity import char_ngrams, jaccard, title_levenshtein
 from src.m3_matching.modeling.features.text import (
     _normalize_arxiv_id,
     author_keys,
     extract_arxiv_ids,
+    parse_date_bounds,
     parse_year,
     preprocess,
 )
@@ -23,26 +26,36 @@ class _Prepared:
     """Dữ liệu đã làm sạch của một bên, tính một lần dùng nhiều lần."""
 
     title: str
-    words: frozenset[str]
     char3: frozenset[str]
     authors: tuple[tuple[str, str], ...]
     year: int | None
     arxiv_ids: frozenset[str] = frozenset()  # chỉ phía BibTeX
     arxiv_id: str = ""  # chỉ phía ứng viên
+    context: str = ""  # chỉ phía BibTeX: các câu cite entry, đã làm sạch (bỏ stopword)
+    context_names: frozenset[str] = frozenset()  # chỉ phía BibTeX: từ viết hoa trong các câu cite
+    # Phía BibTeX: khoảng ngày của version đầu tiên cite entry; phía ứng viên: khoảng ngày nộp bài.
+    date_bounds: tuple[date, date] | None = None
 
 
-def _prepare_entry(entry: Bibtex, raw_text: str | None = None) -> _Prepared:
-    """Làm sạch một mục BibTeX; raw_text bổ sung ID arXiv và năm khi trường bị thiếu."""
+def _prepare_entry(
+    entry: Bibtex, raw_text: str | None = None, context: EntryContext | None = None
+) -> _Prepared:
+    """Làm sạch một mục BibTeX; raw_text bổ sung ID arXiv và năm khi trường bị thiếu.
+
+    ``context`` (từ cây M2) cho ngữ cảnh trích dẫn và ngày cite; None thì ba cột ``ctx_*``/``temporal_*`` là NaN.
+    """
     title = preprocess(entry.title, remove_stopwords=True)
     raw_text = raw_text or getattr(entry, "raw", None)
     text_fields = (entry.url, entry.journal, entry.doi, raw_text)
     return _Prepared(
         title=title,
-        words=frozenset(title.split()),
         char3=frozenset(char_ngrams(title)),
         authors=tuple(author_keys(entry.authors)),
         year=entry.year if entry.year is not None else parse_year(raw_text),
         arxiv_ids=frozenset(extract_arxiv_ids(" ".join(f for f in text_fields if f))),
+        context=preprocess(context.text, remove_stopwords=True) if context else "",
+        context_names=capitalized_names(context.text) if context else frozenset(),
+        date_bounds=parse_date_bounds(context.cite_date) if context else None,
     )
 
 
@@ -50,11 +63,11 @@ def _prepare_candidate(candidate: Reference) -> _Prepared:
     title = preprocess(candidate.ref_title, remove_stopwords=True)
     return _Prepared(
         title=title,
-        words=frozenset(title.split()),
         char3=frozenset(char_ngrams(title)),
         authors=tuple(author_keys(candidate.ref_authors)),
         year=parse_year(candidate.ref_submission_date),
         arxiv_id=_normalize_arxiv_id(candidate.ref_arxiv_id),
+        date_bounds=parse_date_bounds(candidate.ref_submission_date),
     )
 
 
@@ -65,29 +78,49 @@ def _arxiv_id_in_fields(entry: _Prepared, candidate: _Prepared) -> float:
     return float(candidate.arxiv_id in entry.arxiv_ids)
 
 
-def _year_features(entry: _Prepared, candidate: _Prepared) -> tuple[float, float, float]:
-    """(year_match, year_diff, has_year); hai giá trị đầu NaN nếu thiếu năm."""
+def _year_diff(entry: _Prepared, candidate: _Prepared) -> float:
+    """Chênh năm tuyệt đối chuẩn hóa 0..1; NaN nếu một bên thiếu năm."""
     if entry.year is None or candidate.year is None:
-        return NAN, NAN, 0.0
-    signed = candidate.year - entry.year
-    capped = max(-YEAR_DIFF_CAP, min(YEAR_DIFF_CAP, signed))  # chặn năm sai/lạ
-    return float(signed == 0), abs(capped) / YEAR_DIFF_CAP, 1.0
+        return NAN
+    capped = max(-YEAR_DIFF_CAP, min(YEAR_DIFF_CAP, candidate.year - entry.year))  # chặn năm sai/lạ
+    return abs(capped) / YEAR_DIFF_CAP
 
 
-def _pair_vector(entry: _Prepared, candidate: _Prepared, tfidf_cosine: float) -> list[float]:
-    """Vector của một cặp; feature thiếu đầu vào là NaN, ba cột ngữ cảnh để NaN."""
+def _ctx_author_in_text(entry: _Prepared, candidate: _Prepared) -> float:
+    """1.0 nếu họ tác giả đầu của ứng viên là một từ viết hoa trong các câu cite; NaN nếu thiếu một bên.
+
+    0.0 chỉ nghĩa "câu cite không nêu tên tác giả này" (trích dẫn dạng số cũng cho 0.0 ở mọi ứng viên của
+    hàng), nên tín hiệu có ích khi 1.0 xuất hiện ở một số ứng viên chứ không ở tất cả.
+    """
+    if not entry.context or not candidate.authors:
+        return NAN
+    return float(candidate.authors[0][0] in entry.context_names)
+
+
+def _temporal_feasible(entry: _Prepared, candidate: _Prepared) -> float:
+    """1.0 nếu ứng viên có thể đã tồn tại lúc entry được cite, 0.0 nếu chắc chắn chưa; NaN nếu thiếu ngày.
+
+    So đầu *sớm nhất* của ngày nộp ứng viên với đầu *muộn nhất* của ngày cite (+ dung sai), để ngày chỉ có
+    tháng/năm không bao giờ loại nhầm cặp đúng.
+    """
+    if entry.date_bounds is None or candidate.date_bounds is None:
+        return NAN
+    return float(candidate.date_bounds[0] <= entry.date_bounds[1] + timedelta(days=TEMPORAL_GRACE_DAYS))
+
+
+def _pair_vector(
+    entry: _Prepared, candidate: _Prepared, tfidf_cosine: float, ctx_tfidf_cosine: float = NAN
+) -> list[float]:
+    """Vector của một cặp; feature thiếu đầu vào là NaN."""
     has_title = bool(entry.title and candidate.title)
     has_authors = bool(entry.authors and candidate.authors)
-    year_match, year_diff, has_year = _year_features(entry, candidate)
     if has_title:
         lev = title_levenshtein(entry.title, candidate.title)
-        word_jaccard = jaccard(entry.words, candidate.words)
         char3_jaccard = jaccard(entry.char3, candidate.char3)
-        token_set = fuzz.token_set_ratio(entry.title, candidate.title) / 100
         containment = fuzz.partial_ratio(entry.title, candidate.title) / 100
         tfidf = tfidf_cosine
     else:
-        lev = word_jaccard = char3_jaccard = token_set = containment = tfidf = NAN
+        lev = char3_jaccard = containment = tfidf = NAN
     if has_authors:
         first_match = float(entry.authors[0][0] == candidate.authors[0][0])
         surname_jaccard = jaccard({a[0] for a in entry.authors}, {a[0] for a in candidate.authors})
@@ -96,21 +129,15 @@ def _pair_vector(entry: _Prepared, candidate: _Prepared, tfidf_cosine: float) ->
     return [
         _arxiv_id_in_fields(entry, candidate),
         lev,
-        word_jaccard,
         char3_jaccard,
-        token_set,
         containment,
         tfidf,
         first_match,
         surname_jaccard,
-        year_match,
-        year_diff,
-        float(has_title),
-        float(has_authors),
-        has_year,
-        NAN,  # composite_rank_in_pool
-        NAN,  # composite_margin
-        NAN,  # composite_col_rank_in_paper
+        _year_diff(entry, candidate),
+        ctx_tfidf_cosine,
+        _ctx_author_in_text(entry, candidate),
+        _temporal_feasible(entry, candidate),
     ]
 
 
@@ -119,7 +146,9 @@ def build_features(
     candidate: Reference,
     tfidf_cosine: float = NAN,
     raw_text: str | None = None,
+    context: EntryContext | None = None,
+    ctx_tfidf_cosine: float = NAN,
 ) -> list[float]:
-    """Vector cho MỘT cặp; TF-IDF cần cả pool nên truyền sẵn hoặc dùng build_feature_matrix."""
-    prepared_entry = _prepare_entry(entry, raw_text)
-    return _pair_vector(prepared_entry, _prepare_candidate(candidate), tfidf_cosine)
+    """Vector cho MỘT cặp; hai cosine TF-IDF cần cả pool nên truyền sẵn hoặc dùng build_feature_matrix."""
+    prepared_entry = _prepare_entry(entry, raw_text, context)
+    return _pair_vector(prepared_entry, _prepare_candidate(candidate), tfidf_cosine, ctx_tfidf_cosine)

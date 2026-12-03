@@ -27,6 +27,7 @@ from src.m3_matching.data.labels import (  # noqa: F401
     load_labels,
 )
 from src.m3_matching.data.papers import Paper, load_papers, read_table  # noqa: F401
+from src.m3_matching.paths import DEFAULT_PREDICTIONS_PATH
 from src.m3_matching.evaluation import (  # noqa: F401
     PARTITIONS,
     SOURCES,
@@ -272,7 +273,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--labels", default="data/labels", help="thư mục chứa split.json và <id>.json")
     ap.add_argument("--out-dir", default="models", help="nơi lưu mô hình (*.pkl, không commit)")
     ap.add_argument("--reports-dir", default="reports")
-    ap.add_argument("--predictions", default="data/predictions/predictions.parquet")
+    ap.add_argument("--predictions", default=DEFAULT_PREDICTIONS_PATH.as_posix())
     ap.add_argument("--cache-dir", default=None, help="cache ma trận đặc trưng (theo nội dung)")
     ap.add_argument("--workers", type=int, default=1, help="số tiến trình dựng đặc trưng")
     ap.add_argument("--members", type=int, default=5, help="số thành viên (Valid/Test: mỗi tập "

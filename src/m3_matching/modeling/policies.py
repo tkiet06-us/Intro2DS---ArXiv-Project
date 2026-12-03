@@ -15,12 +15,11 @@ ARXIV_RULE = "arxiv_in_url"
 #: Luật gán nhãn tự động -> feature định nghĩa trùng luật, che (NaN) khi train ở B, C, D.
 RULE_MASK_FEATURES: dict[str, list[str]] = {ARXIV_RULE: ["arxiv_id_in_fields"]}
 
-#: 6 feature tiêu đề tương quan mạnh: Policy D che cả nhóm (``columns_to_mask`` tự thêm 3 cột composite_*).
+#: 4 feature tiêu đề (của entry): Policy D che cả nhóm.
+#: ``ctx_title_tfidf`` không nằm ở đây vì nó so câu cite với tiêu đề ứng viên, không dùng tiêu đề của entry.
 TITLE_FEATURES: tuple[str, ...] = (
     "title_lev_sim",
-    "title_word_jaccard",
     "title_char3_jaccard",
-    "title_token_set",
     "title_containment",
     "title_tfidf_cos",
 )
@@ -59,7 +58,7 @@ class TrainPolicy:
         return f"B(ρ={self.auto_share:g})" if self.name == "B" else self.name
 
     def mask_columns(self, rule: str | None) -> list[str]:
-        """Feature gốc cần che cho một entry auto gán bởi ``rule`` (chưa gồm cột ``composite_*``)."""
+        """Feature gốc cần che cho một entry auto gán bởi ``rule``."""
         if not self.mask_rule_features or not rule:
             return []
         if rule in RULE_MASK_FEATURES:
@@ -73,7 +72,7 @@ def policy_grid(auto_share: Sequence[float] = DEFAULT_AUTO_SHARE) -> list[TrainP
     """Lưới chính sách xếp từ đơn giản đến phức tạp (thứ tự dùng cho quy tắc 1-SE).
 
     A: chỉ manual; B(ρ): + auto, che feature trùng luật URL; C: như B với ρ = 1; D: như C, che thêm
-    6 feature tiêu đề ở entry do luật tiêu đề gán (so D với C để biết mô hình có học lại luật không).
+    4 feature tiêu đề ở entry do luật tiêu đề gán (so D với C để biết mô hình có học lại luật không).
     """
     grid = [TrainPolicy("A")]
     for s in auto_share:

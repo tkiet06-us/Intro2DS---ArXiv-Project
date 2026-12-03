@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 import unicodedata
+from datetime import date
 
 # Archive hợp lệ của arXiv ID kiểu cũ (trước 2007); archive dài đứng trước để tránh backtrack.
 _OLD_ARCHIVES = (
@@ -30,6 +32,8 @@ NON_ALNUM_PATTERN = re.compile(r"[^a-z0-9\s]")
 NON_NAME_PATTERN = re.compile(r"[^a-z,\s-]")
 MULTI_SPACE_PATTERN = re.compile(r"\s+")
 YEAR_PATTERN = re.compile(r"\b(1[89]\d{2}|20\d{2})\b")
+# Ngày ISO ở đầu chuỗi: "2017-06-12", "2017-06-12T17:57:34Z", "2017-06", "2017".
+ISO_DATE_PATTERN = re.compile(r"^\s*(1[89]\d{2}|20\d{2})(?:-(\d{1,2})(?:-(\d{1,2}))?)?(?!\d)")
 
 # Ký tự mà NFKD không tách được dấu.
 UNICODE_LETTERS = str.maketrans(
@@ -78,6 +82,30 @@ def parse_year(raw: str | None) -> int | None:
     cleaned = ARXIV_ID_PATTERN.sub(" ", raw)
     match = YEAR_PATTERN.search(cleaned)
     return int(match.group()) if match else None
+
+
+def parse_date_bounds(raw: str | None) -> tuple[date, date] | None:
+    """Khoảng ngày [sớm nhất, muộn nhất] mà chuỗi ngày có thể chỉ tới; None nếu không đọc được.
+
+    "2017-06-12" -> (2017-06-12, 2017-06-12); "2017-06" -> cả tháng; chuỗi không phải ISO thì rơi về
+    ``parse_year`` -> cả năm. Giữ cả hai đầu để ràng buộc thời gian chỉ loại cặp *chắc chắn* vô lý.
+    """
+    if not raw:
+        return None
+    match = ISO_DATE_PATTERN.match(raw)
+    try:
+        if match:
+            year, month, day = int(match[1]), match[2], match[3]
+            if month is None:
+                return date(year, 1, 1), date(year, 12, 31)
+            if day is None:
+                return date(year, int(month), 1), date(year, int(month), calendar.monthrange(year, int(month))[1])
+            exact = date(year, int(month), int(day))
+            return exact, exact
+        year = parse_year(raw)
+        return (date(year, 1, 1), date(year, 12, 31)) if year is not None else None
+    except ValueError:  # tháng/ngày ngoài dải ("2017-13-40")
+        return None
 
 
 def extract_arxiv_ids(text: str | None) -> set[str]:

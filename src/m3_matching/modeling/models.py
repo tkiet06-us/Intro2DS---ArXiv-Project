@@ -5,6 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from src.m3_matching.modeling.features import PRIMARY_TITLE_FEATURE
 from src.m3_matching.modeling.matching_model import (
     FeatureRankBaseline,
     MatchingModel,
@@ -66,7 +67,7 @@ def make_specs(seed: int = 0, n_estimators: int = DEFAULT_TREES, which: Sequence
 
     gbm = gbm_params(seed, n_estimators)
     specs = {
-        NAIVE_NAME: ModelSpec(NAIVE_NAME, lambda: FeatureRankBaseline("title_lev_sim"),
+        NAIVE_NAME: ModelSpec(NAIVE_NAME, lambda: FeatureRankBaseline(PRIMARY_TITLE_FEATURE),
                               filled=False, trainable=False),  # ứng viên thiếu tiêu đề xếp sau cùng
         "logreg": ModelSpec(
             "logreg",

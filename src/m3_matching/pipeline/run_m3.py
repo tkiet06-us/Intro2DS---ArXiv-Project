@@ -33,7 +33,7 @@ from src.m3_matching.modeling.selection import (  # noqa: F401
     primary_group,
     run_selection,
 )
-from src.m3_matching.paths import DEFAULT_PAPERS_DIR
+from src.m3_matching.paths import DEFAULT_PREDICTIONS_PATH, DEFAULT_PROCESSED_DIR, DEFAULT_RAW_DIR
 
 # Tái xuất cho notebook và mã cũ gọi qua ``run_m3`` (``R.step``, ``R.data_stats``...).
 from src.m3_matching.pipeline.run_stats import (  # noqa: F401
@@ -93,15 +93,16 @@ def load_tables(
         log.warning("Không thấy bibtex/references trong %s", base)
     if raw_dir is None:
         raise FileNotFoundError("không có bảng bibtex/references: truyền --processed-dir chứa Parquet "
-                                "hoặc --raw-dir data/processed/m3_matching")
+                                "hoặc --raw-dir data/raw/papers_all")
     from src.m3_matching.data.raw_loader import load_raw_tables
 
-    log.info("Đọc thô refs.bib + references.json từ %s", raw_dir)
+    proc_for_raw = processed_dir if processed_dir is not None and Path(processed_dir).is_dir() else None
+    log.info("Đọc thô refs.bib (%s) + references.json (%s)", proc_for_raw or raw_dir, raw_dir)
     bibs, refs = [], []
     prog = Progress(len(ids), "đọc dữ liệu thô (bài)", every_s)
     chunk = 100
     for i in range(0, len(ids), chunk):
-        b, r = load_raw_tables(raw_dir, ids[i:i + chunk])
+        b, r = load_raw_tables(raw_dir, ids[i:i + chunk], processed_dir=proc_for_raw, require_metadata=True)
         bibs.append(b)
         refs.append(r)
         prog.tick(len(ids[i:i + chunk]))
@@ -153,7 +154,7 @@ def drop_unusable_labels(papers: Sequence[Paper]) -> pd.DataFrame:
 
 def build_features(papers: Sequence[Paper], *, workers: int = 1, cache_dir: str | Path | None = None,
                    every_s: float = 30.0, chunk: int = 100) -> int:
-    """Dựng tensor (m, n, 17) cho mọi bài theo từng lô, log tiến độ; trả về tổng số cặp."""
+    """Dựng tensor (m, n, 11) cho mọi bài theo từng lô, log tiến độ; trả về tổng số cặp."""
     prog = Progress(len(papers), "dựng tensor đặc trưng (bài)", every_s)
     n_pairs = 0
     for i in range(0, len(papers), chunk):
@@ -284,14 +285,17 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m src.m3_matching.pipeline.run_m3",
         description="Milestone 3: bảng bibtex + references + file nhãn -> predictions.parquet và thống kê.")
     io = ap.add_argument_group("đầu vào / đầu ra")
-    io.add_argument("--processed-dir", default="data/processed",
-                    help="thư mục chứa bibtex.parquet và references.parquet (hoặc bibtex/, references/ dạng shard)")
-    io.add_argument("--raw-dir", default=DEFAULT_PAPERS_DIR.as_posix(),
-                    help="thư mục bài (mặc định: %(default)s): đọc refs.bib + references.json khi chưa có Parquet")
+    io.add_argument("--processed-dir", default=DEFAULT_PROCESSED_DIR.as_posix(),
+                    help="thư mục chứa <id>/{hierarchy.json, refs.bib} hoặc bibtex.parquet/references.parquet "
+                         "(mặc định: %(default)s)")
+    io.add_argument("--raw-dir", default=DEFAULT_RAW_DIR.as_posix(),
+                    help="thư mục bài thô (mặc định: %(default)s): đọc metadata.json + references.json")
     io.add_argument("--labels", default="data/labels", help="thư mục file nhãn <id>.json")
     io.add_argument("--config", default="configs/config.yaml", help="file chứa m3_labeling.members")
     io.add_argument("--assignment", default=None, help="(tùy chọn) assignment.csv, chỉ để kiểm tra bài gán tay")
     io.add_argument("--out-dir", default="outputs/m3", help="nơi ghi predictions, CSV, log")
+    io.add_argument("--predictions", default=None,
+                    help=f"(tùy chọn) đường dẫn ghi thêm predictions.parquet (vd {DEFAULT_PREDICTIONS_PATH.as_posix()})")
     ml = ap.add_argument_group("mô hình")
     ml.add_argument("--models", nargs="+", default=["logreg", "lgbm", "lgbm_rank"],
                     help="trong số: logreg lgbm lgbm_rank (baseline luôn chạy)")
@@ -359,7 +363,17 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         log.info("Số bài:\n%s", summary.to_string(index=False))
 
     with step("3. Ghép bài và kiểm tra nhãn"):
-        papers = load_papers(bib, ref, split, label_files)
+        cite_sources = default_dates = None
+        if data_source == "raw":
+            from src.m3_matching.data.raw_loader import load_cite_sources_from_dirs
+
+            proc_for_raw = args.processed_dir if Path(args.processed_dir).is_dir() else None
+            cite_sources, default_dates = load_cite_sources_from_dirs(
+                args.raw_dir, proc_for_raw, sorted(split)
+            )
+        papers = load_papers(
+            bib, ref, split, label_files, cite_sources=cite_sources, default_dates=default_dates
+        )
         issues = label_issues(papers, len(members), allow_missing_manual=args.allow_missing_manual)
         _save(issues, out / "label_issues.csv")
         for kind, g in issues.groupby("kind"):
@@ -376,7 +390,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             log.warning("Loại %d nhãn không dùng được (%d matched), chi tiết trong dropped_labels.csv: %s",
                         len(dropped), n_matched, dropped["reason"].value_counts().to_dict())
 
-    with step("4. Feature engineering: tensor (m, n, 17) cho từng bài"):
+    with step("4. Feature engineering: tensor (m, n, 11) cho từng bài"):
         n_pairs = build_features(papers, workers=args.workers, cache_dir=args.cache_dir, every_s=args.log_every)
         log.info("Tổng %d cặp (entry, ứng viên) trên %d bài", n_pairs, len(papers))
         fstats = feature_stats(papers)
@@ -433,6 +447,9 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     with step("9. Xuất predictions và phân tích lỗi"):
         pred = export_predictions(models[final][0], models[final][1], papers, out / "predictions.parquet")
         log.info("  -> predictions.parquet (%d dòng, schema hợp lệ)", len(pred))
+        if args.predictions and Path(args.predictions).resolve() != (out / "predictions.parquet").resolve():
+            export_predictions(models[final][0], models[final][1], papers, args.predictions)
+            log.info("  -> %s (%d dòng, schema hợp lệ)", args.predictions, len(pred))
         errs = error_table(pred, papers)
         _save(errs, out / "errors.csv")
 

@@ -27,15 +27,20 @@ def _features_fingerprint() -> str:
     return hashlib.sha1(b"".join(f.read_bytes() for f in feat.SOURCE_FILES)).hexdigest()[:12]
 
 
-def _tensor_job(job: tuple[str, list[Bibtex], list[Reference], list[str | None] | None]):
-    aid, entries, cands, raws = job
-    return aid, feat.build_feature_matrix(entries, cands, raws, fill_missing=False)
+def _contexts_of(paper: Paper) -> list[feat.EntryContext | None] | None:
+    """Ngữ cảnh trích dẫn song song ``paper.entries`` (``Paper.contexts``); None nếu chưa nạp từ cây M2."""
+    return getattr(paper, "contexts", None)
+
+
+def _tensor_job(job: tuple[str, list[Bibtex], list[Reference], list[str | None] | None, list | None]):
+    aid, entries, cands, raws, contexts = job
+    return aid, feat.build_feature_matrix(entries, cands, raws, fill_missing=False, contexts=contexts)
 
 
 def build_tensors(
     papers: Sequence[Paper], workers: int = 1, cache_dir: str | Path | None = None
 ) -> None:
-    """Điền ``paper.tensor`` trên TOÀN BỘ entry và pool của bài (cột hạng theo cột cần mọi entry).
+    """Điền ``paper.tensor`` trên TOÀN BỘ entry và pool của bài (pool đầy đủ cho idf của các cột TF-IDF).
 
     Cache theo nội dung dữ liệu + mã nguồn features, nên sửa features tự vô hiệu cache cũ.
     """
@@ -45,7 +50,7 @@ def build_tensors(
         cache.mkdir(parents=True, exist_ok=True)
 
     def key_of(p: Paper) -> str:
-        blob = repr((fp, feat.FEATURE_NAMES, p.entries, p.candidates, p.raw_texts)).encode()
+        blob = repr((fp, feat.FEATURE_NAMES, p.entries, p.candidates, p.raw_texts, _contexts_of(p))).encode()
         return hashlib.sha1(blob).hexdigest()
 
     todo: list[Paper] = []
@@ -55,7 +60,7 @@ def build_tensors(
             p.tensor = np.load(f)
         else:
             todo.append(p)
-    jobs = [(p.arxiv_id, p.entries, p.candidates, p.raw_texts) for p in todo]
+    jobs = [(p.arxiv_id, p.entries, p.candidates, p.raw_texts, _contexts_of(p)) for p in todo]
     by_id = {p.arxiv_id: p for p in todo}
     if workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=workers) as pool:
@@ -167,7 +172,7 @@ class EvalCache:
 
 
 def mask_eval_batch(batch: RankingBatch, features: Sequence[str]) -> RankingBatch:
-    """Che ``features`` (và cột ``composite_*`` phụ thuộc) ở MỌI query: dùng cho stress test."""
+    """Che ``features`` ở MỌI query: dùng cho stress test."""
     cols = feat.columns_to_mask(list(features))
     return batch.with_features_masked(np.ones(batch.n_queries, dtype=bool), cols)
 

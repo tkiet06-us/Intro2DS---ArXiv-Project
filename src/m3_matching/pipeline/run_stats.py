@@ -139,7 +139,7 @@ def _feature_row(name: str, pos: np.ndarray, neg: np.ndarray) -> dict[str, Any]:
 
 
 def feature_stats(papers: Sequence[Paper]) -> pd.DataFrame:
-    """Thống kê 17 feature trên Train (entry matched, tensor thô): cặp đúng vs cặp sai.
+    """Thống kê 11 feature trên Train (entry matched, tensor thô): cặp đúng vs cặp sai.
 
     ``chenh_lech`` = TB cặp đúng - TB cặp sai; ``ti_le_nan`` là tỉ lệ thiếu thật.
     """
@@ -181,7 +181,7 @@ def policy_stats(papers: Sequence[Paper], policies: Sequence[TrainPolicy]) -> pd
     return pd.DataFrame(rows)
 
 
-def positive_by_source(papers: Sequence[Paper], feature: str = "title_lev_sim") -> pd.DataFrame:
+def positive_by_source(papers: Sequence[Paper], feature: str = feat.PRIMARY_TITLE_FEATURE) -> pd.DataFrame:
     """Phân phối ``feature`` của cặp đúng trên Train, tách manual / auto / từng luật (thiên lệch "ca dễ" của auto)."""
     j = feat.FEATURE_NAMES.index(feature)
     vals: dict[str, list[float]] = {}
