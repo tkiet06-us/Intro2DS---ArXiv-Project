@@ -20,12 +20,19 @@ import pandas as pd
 
 from src.m3_matching.data.labels import AUTO, MANUAL, MATCHED, load_label_files
 from src.m3_matching.data.papers import Paper, load_papers, read_table
-from src.m3_matching.evaluation import K, compare_with_baseline, write_predictions
+from src.m3_matching.evaluation import K, write_predictions
 from src.m3_matching.labeling import split as SP
-from src.m3_matching.modeling.batches import EvalCache, build_tensors, evaluate_partition
+from src.m3_matching.modeling.batches import EvalCache, build_tensors, evaluate_with_stress
 from src.m3_matching.modeling.matching_model import MatchingModel
-from src.m3_matching.modeling.models import NAIVE_NAME, ModelSpec, make_specs
-from src.m3_matching.modeling.policies import DEFAULT_W_AUTO, TrainPolicy, policy_grid
+from src.m3_matching.modeling.models import DEFAULT_TREES, NAIVE_NAME, ModelSpec, make_specs
+from src.m3_matching.modeling.policies import DEFAULT_AUTO_SHARE, TrainPolicy, policy_grid
+from src.m3_matching.modeling.selection import (  # noqa: F401
+    DEFAULT_CV_FOLDS,
+    DEFAULT_N_BOOT,
+    SelectionResult,
+    primary_group,
+    run_selection,
+)
 from src.m3_matching.paths import DEFAULT_PAPERS_DIR
 
 # Tái xuất cho notebook và mã cũ gọi qua ``run_m3`` (``R.step``, ``R.data_stats``...).
@@ -38,6 +45,7 @@ from src.m3_matching.pipeline.run_stats import (  # noqa: F401
     group_metrics,
     label_issues,
     policy_stats,
+    positive_by_source,
     split_summary,
 )
 from src.m3_matching.pipeline.runlog import (  # noqa: F401
@@ -47,7 +55,7 @@ from src.m3_matching.pipeline.runlog import (  # noqa: F401
     setup_logging,
     step,
 )
-from src.m3_matching.pipeline.train import fit_policy, lopo_manual, predict_rows
+from src.m3_matching.pipeline.train import predict_rows
 
 log = logging.getLogger("m3.run")
 
@@ -164,95 +172,76 @@ def run_grid(
     papers: Sequence[Paper],
     policies: Sequence[TrainPolicy],
     *,
-    lopo: bool = False,
+    cv_folds: int = DEFAULT_CV_FOLDS,
+    n_boot: int = DEFAULT_N_BOOT,
+    seed: int = 42,
     every_s: float = 30.0,
-) -> tuple[pd.DataFrame, dict[tuple[str, str], MatchingModel]]:
-    """Fit mọi (mô hình, chính sách) trên Train, đo trên Valid (và LOPO nếu bật). Không đụng Test."""
-    train = [p for p in papers if p.partition == "train"]
+) -> tuple[pd.DataFrame, SelectionResult]:
+    """Fit mọi (mô hình, chính sách) trên Train, chấm trên tập chọn (CV Train-manual + Valid) và chọn.
+
+    Trả về bảng lưới (kèm MRR từng nhóm trên Valid, chỉ để xem) và :class:`SelectionResult`.
+    Không đụng Test.
+    """
     cache = EvalCache(papers)
     trainable = [s for s in specs.values() if s.trainable]
-    prog = Progress(len(trainable) * len(policies), "lưới mô hình x chính sách (lần fit)", every_s)
-    rows, fitted = [], {}
-    for spec in trainable:
-        for pol in policies:
-            t0 = time.perf_counter()
-            model = fit_policy(spec, train, pol)
-            fit_s = time.perf_counter() - t0
-            row: dict[str, Any] = dict(model=spec.name, policy=pol.label, w_auto=pol.w_auto,
-                                       fitted=model is not None, fit_s=round(fit_s, 2))
-            if model is not None:
-                fitted[(spec.name, pol.label)] = model
-                row.update(group_metrics(evaluate_partition(model, spec.filled, cache, "valid"), "valid"))
-                if lopo:
-                    t1 = time.perf_counter()
-                    row["lopo_manual_mrr"] = lopo_manual(spec, pol, train)
-                    row["lopo_s"] = round(time.perf_counter() - t1, 2)
-            rows.append(row)
-            log.info("  fit %-9s %-9s %s | %.1fs | valid overall=%s manual=%s auto=%s",
-                     spec.name, pol.label, "OK " if model is not None else "BỎ", fit_s,
-                     _f(row.get("valid_overall_mrr")), _f(row.get("valid_manual_mrr")),
-                     _f(row.get("valid_auto_mrr")))
-            prog.tick()
-    return pd.DataFrame(rows), fitted
+    prog = Progress(len(trainable) * len(policies), "lưới mô hình x chính sách (lần fit + CV)", every_s)
+
+    def on_config(row: dict[str, Any]) -> None:
+        log.info("  fit %-9s %-9s %s | fit %.1fs, CV %.1fs | MRR chọn=%s (CV=%s, Valid=%s, %s entry/%s bài)",
+                 row["model"], row["policy"], "OK " if row["fitted"] else "BỎ", row["fit_s"], row.get("cv_s", 0.0),
+                 _f(row.get("sel_mrr")), _f(row.get("sel_cv_mrr")), _f(row.get("sel_valid_mrr")),
+                 row.get("sel_n_entries", "-"), row.get("sel_n_papers", "-"))
+        prog.tick()
+
+    sel = run_selection(specs, papers, policies, cv_folds=cv_folds, n_boot=n_boot, seed=seed, on_config=on_config)
+    rows = []
+    for row in sel.grid:
+        r = dict(row)
+        model = sel.fitted.get((row["model"], row["policy"]))
+        if model is not None:
+            r.update(group_metrics(evaluate_with_stress(model, specs[row["model"]].filled, cache, "valid"), "valid"))
+        rows.append(r)
+    return pd.DataFrame(rows), sel
 
 
 def _f(x: Any) -> str:
     return "N/A" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.4f}"
 
 
-def _nz(x: Any) -> float:
-    return float("-inf") if x is None or (isinstance(x, float) and math.isnan(x)) else float(x)
-
-
-def primary_group(papers: Sequence[Paper]) -> str:
-    """Nhóm dùng để chọn: ``manual`` nếu Valid có bài manual, ngược lại ``auto``."""
-    return MANUAL if any(p.partition == "valid" and p.source == MANUAL for p in papers) else AUTO
-
-
-def select_policies(grid: pd.DataFrame, primary: str) -> pd.DataFrame:
-    """Mỗi mô hình: chính sách có MRR Valid-``primary`` cao nhất; hòa thì LOPO, hòa nữa thì đứng trước."""
-    rows = []
-    for name, g in grid[grid["fitted"]].groupby("model", sort=False):
-        g = g.reset_index(drop=True)
-        key = g.apply(lambda r: (_nz(r.get(f"valid_{primary}_mrr")), _nz(r.get("lopo_manual_mrr")),
-                                 -int(r.name)), axis=1)
-        best = g.loc[max(range(len(g)), key=lambda i: key[i])]
-        rows.append(dict(model=name, policy=best["policy"], primary=primary,
-                         valid_primary_mrr=best.get(f"valid_{primary}_mrr")))
-    return pd.DataFrame(rows)
+def selection_table(sel: SelectionResult) -> pd.DataFrame:
+    """Một dòng mỗi mô hình ML: chính sách được chọn, so với baseline trên tập chọn, mô hình cuối."""
+    rows = [dict(model=n, primary=sel.primary, n_folds=sel.n_folds, **c, final=n == sel.final)
+            for n, c in sel.comparison.items()]
+    cols = ["model", "policy", "primary", "n_folds", "sel_mrr", "baseline_sel_mrr", "delta", "ci90_lo", "ci90_hi",
+            "p_delta_le_0", "beats_baseline", "significant", "within_1se_of_best", "final"]
+    return pd.DataFrame(rows, columns=cols)
 
 
 def candidate_models(
-    specs: Mapping[str, ModelSpec], chosen: pd.DataFrame, fitted: Mapping[tuple[str, str], MatchingModel],
+    specs: Mapping[str, ModelSpec], sel: SelectionResult,
 ) -> dict[str, tuple[MatchingModel, ModelSpec, str]]:
     """Naive baseline + mỗi mô hình ML với chính sách đã chọn: ``{tên: (mô hình, spec, nhãn chính sách)}``."""
     models: dict[str, tuple[MatchingModel, ModelSpec, str]] = {
         NAIVE_NAME: (specs[NAIVE_NAME].factory(), specs[NAIVE_NAME], "-")}
-    for r in chosen.itertuples():
-        models[r.model] = (fitted[(r.model, r.policy)], specs[r.model], r.policy)
+    for name, label in sel.chosen.items():
+        models[name] = (sel.fitted[(name, label)], specs[name], label)
     return models
-
-
-def pick_final_model(cmp_valid: Mapping[str, Mapping[str, Any]],
-                     valid_reports: Mapping[str, Mapping[str, Any]], primary: str) -> str:
-    """Mô hình thắng baseline có MRR Valid-``primary`` cao nhất; không ai thắng thì là baseline."""
-    winners = [n for n, c in cmp_valid.items() if c["beats_baseline"]]
-    if not winners:
-        return NAIVE_NAME
-    return max(winners, key=lambda n: _nz(valid_reports[n][primary]["mrr"]))
 
 
 def evaluate_models(
     models: Mapping[str, tuple[MatchingModel, ModelSpec, str]],
     papers: Sequence[Paper],
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, dict[str, Any]]]:
-    """Đo Valid và Test cho từng mô hình ``{tên: (mô hình, spec, nhãn chính sách)}``."""
+    """Đo Valid và Test cho từng mô hình ``{tên: (mô hình, spec, nhãn chính sách)}``.
+
+    Nhóm báo cáo: ``REPORT_GROUPS`` (gồm ``no_id``, ``manual_no_id`` và stress test ``masked_manual``).
+    """
     cache = EvalCache(papers)
     rows, pubs = [], []
     reports: dict[str, dict[str, Any]] = {"valid": {}, "test": {}}
     for name, (model, spec, label) in models.items():
         for part in ("valid", "test"):
-            rep = evaluate_partition(model, spec.filled, cache, part)
+            rep = evaluate_with_stress(model, spec.filled, cache, part)
             reports[part][name] = rep
             for g in REPORT_GROUPS:
                 r = rep.get(g, {})
@@ -313,13 +302,16 @@ def build_parser() -> argparse.ArgumentParser:
     ml = ap.add_argument_group("mô hình")
     ml.add_argument("--models", nargs="+", default=["logreg", "lgbm", "lgbm_rank"],
                     help="trong số: logreg lgbm lgbm_rank (baseline luôn chạy)")
-    ml.add_argument("--w-auto", nargs="+", type=float, default=list(DEFAULT_W_AUTO),
-                    help="trọng số nhãn auto của chính sách B (C luôn = 1.0)")
-    ml.add_argument("--trees", type=int, default=300, help="số cây LightGBM")
-    ml.add_argument("--seed", type=int, default=42, help="seed cho split và mô hình")
-    ml.add_argument("--lopo", action="store_true", help="bật Leave-One-Publication-Out (chậm hơn nhiều)")
+    ml.add_argument("--auto-share", "--w-auto", dest="auto_share", nargs="+", type=float,
+                    default=list(DEFAULT_AUTO_SHARE),
+                    help="ρ của chính sách B: tổng trọng số auto / tổng trọng số manual (C, D luôn = 1.0)")
+    ml.add_argument("--trees", type=int, default=DEFAULT_TREES, help="số cây LightGBM")
+    ml.add_argument("--seed", type=int, default=42, help="seed cho split, fold CV, bootstrap và mô hình")
+    ml.add_argument("--cv-folds", type=int, default=DEFAULT_CV_FOLDS,
+                    help="số fold GroupKFold theo bài trên Train-manual, gộp với Valid khi chọn (0: chỉ Valid)")
+    ml.add_argument("--n-boot", type=int, default=DEFAULT_N_BOOT, help="số lần bootstrap theo bài")
     ml.add_argument("--require-beat", action="store_true",
-                    help="dừng nếu không mô hình ML nào thắng Naive baseline trên Valid")
+                    help="dừng nếu không mô hình ML nào thắng Naive baseline trên tập chọn")
     run = ap.add_argument_group("chạy")
     run.add_argument("--workers", type=int, default=1, help="số tiến trình dựng đặc trưng (Colab: 2)")
     run.add_argument("--cache-dir", default=None, help="cache tensor đặc trưng giữa các lần chạy")
@@ -396,39 +388,44 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         log.info("Tổng %d cặp (entry, ứng viên) trên %d bài", n_pairs, len(papers))
         fstats = feature_stats(papers)
         _save(fstats, out / "feature_stats.csv")
+        _save(positive_by_source(papers), out / "positive_by_source.csv")
 
-    policies = policy_grid(args.w_auto)
+    policies = policy_grid(args.auto_share)
     with step("5. Batch huấn luyện theo chính sách nhãn"):
         pstats = policy_stats(papers, policies)
         _save(pstats, out / "policy_stats.csv")
         log.info("\n%s", pstats.to_string(index=False))
 
     specs = make_specs(args.seed, args.trees, args.models)
-    with step("6. Lưới mô hình x chính sách, đo trên Valid"):
-        grid, fitted = run_grid(specs, papers, policies, lopo=args.lopo, every_s=args.log_every)
+    with step("6. Lưới mô hình x chính sách, chấm trên CV Train-manual + Valid"):
+        grid, sel = run_grid(specs, papers, policies, cv_folds=args.cv_folds, n_boot=args.n_boot,
+                             seed=args.seed, every_s=args.log_every)
         _save(grid, out / "ablation_valid.csv")
+        _save(pd.DataFrame(sel.policy_table), out / "policy_selection.csv")
 
-    with step("7. Chọn chính sách và mô hình (chỉ dùng Valid)"):
-        primary = primary_group(papers)
+    with step("7. Chọn chính sách và mô hình (1-SE, bootstrap theo bài; không dùng Test)"):
+        primary = sel.primary
         if primary == AUTO:
-            log.warning("Valid không có bài manual: chọn mô hình theo Valid-auto")
-        chosen = select_policies(grid, primary)
-        models = candidate_models(specs, chosen, fitted)
+            log.warning("Valid không có bài manual: chọn mô hình theo Valid-auto (không CV)")
+        log.info("Tập chọn: %d fold CV trên Train-manual + Valid-%s; baseline MRR chọn = %s", sel.n_folds, primary,
+                 _f(sel.baseline_evidence.mrr if sel.baseline_evidence else float("nan")))
+        models = candidate_models(specs, sel)
         results, per_pub, reports = evaluate_models(models, papers)
-        cmp_valid = compare_with_baseline(reports["valid"], NAIVE_NAME, primary=primary)
-        final = pick_final_model(cmp_valid, reports["valid"], primary)
-        if not any(c["beats_baseline"] for c in cmp_valid.values()):
-            msg = f"Không mô hình ML nào thắng Naive baseline trên Valid-{primary}"
+        final = sel.final
+        for name, c in sel.comparison.items():
+            log.info("  %s (%s): MRR chọn %s vs baseline %s, chênh %+.4f, CI90 [%+.4f, %+.4f] -> %s%s", name,
+                     c["policy"], _f(c["sel_mrr"]), _f(c["baseline_sel_mrr"]), c["delta"], c["ci90_lo"], c["ci90_hi"],
+                     "THẮNG có ý nghĩa" if c["significant"] else ("thắng (chưa có ý nghĩa)" if c["beats_baseline"]
+                                                               else "KHÔNG thắng"),
+                     ", trong 1-SE của mô hình tốt nhất" if c["within_1se_of_best"] else "")
+        if final == NAIVE_NAME:
+            msg = f"Không mô hình ML nào thắng Naive baseline trên tập chọn ({primary})"
             if args.require_beat:
                 raise SystemExit(msg)
             log.warning("%s: dùng baseline làm đầu ra cuối", msg)
-        sel = chosen.assign(
-            beats_baseline_valid=chosen["model"].map(lambda n: cmp_valid.get(n, {}).get("beats_baseline")),
-            delta_vs_baseline=chosen["model"].map(lambda n: cmp_valid.get(n, {}).get("delta")),
-            final=chosen["model"] == final)
-        _save(sel, out / "selection.csv")
-        for c in cmp_valid.values():
-            log.info("  %s", c["verdict"])
+        elif not sel.comparison[final]["significant"]:
+            log.warning("Mô hình cuối %s thắng baseline nhưng CI90 của chênh lệch chứa 0: ghi rõ trên poster", final)
+        _save(selection_table(sel), out / "selection.csv")
         log.info("MÔ HÌNH CUỐI: %s (chính sách %s)", final, models[final][2])
 
     with step("8. Đánh giá Valid/Test (Test chỉ để báo cáo)"):
@@ -451,10 +448,11 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         started=started, total_seconds=round(total, 1), steps_seconds=STEP_SECONDS, data_source=data_source,
         n_papers={p: sum(x.partition == p for x in papers) for p in ("train", "valid", "test")},
         n_pairs=n_pairs, primary_group=primary, final_model=final, final_policy=models[final][2],
-        chosen_policy={r.model: r.policy for r in chosen.itertuples()},
+        chosen_policy=dict(sel.chosen),
         valid={n: {g: reports["valid"][n].get(g) for g in REPORT_GROUPS} for n in models},
         test={n: {g: reports["test"][n].get(g) for g in REPORT_GROUPS} for n in models},
-        vs_baseline_valid=cmp_valid, n_predictions=len(pred), n_errors_valid_test=len(errs),
+        selection=dict(n_folds=sel.n_folds, comparison=sel.comparison,
+                       baseline_sel_mrr=sel.baseline_evidence.mrr if sel.baseline_evidence else None), n_predictions=len(pred), n_errors_valid_test=len(errs),
         n_label_issues=issues["kind"].value_counts().to_dict(), n_dropped_labels=len(dropped),
     )
     _write_json(metrics, out / "metrics.json")

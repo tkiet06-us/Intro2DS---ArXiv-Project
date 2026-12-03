@@ -15,7 +15,8 @@ from src.m3_matching.labeling import split as SP  # noqa: E402
 from src.m3_matching.pipeline import run_m3 as R  # noqa: E402
 
 OUTPUTS = ["config.json", "data_stats.csv", "split.json", "split_summary.csv", "label_issues.csv", "dropped_labels.csv",
-           "feature_stats.csv", "policy_stats.csv", "ablation_valid.csv", "selection.csv", "results.csv",
+           "feature_stats.csv", "positive_by_source.csv", "policy_stats.csv", "ablation_valid.csv",
+           "policy_selection.csv", "selection.csv", "results.csv",
            "per_publication.csv", "feature_importance.csv", "predictions.parquet", "errors.csv",
            "metrics.json", "run.log"]
 
@@ -49,7 +50,7 @@ def _run(tmp_path, cfg, labels, proc, *extra):
     out = tmp_path / "out"
     metrics = R.main(["--processed-dir", str(proc), "--labels", str(labels), "--config", str(cfg),
                       "--out-dir", str(out), "--models", "logreg", "lgbm", "--trees", "40",
-                      "--w-auto", "0.3", "--log-every", "0", *extra])
+                      "--auto-share", "0.3", "--n-boot", "200", "--log-every", "0", *extra])
     return out, metrics
 
 
@@ -70,12 +71,23 @@ def test_full_run_writes_every_output(tmp_path):
     t = E.read_predictions(out / "predictions.parquet")
     bib = pd.read_parquet(proc / "bibtex.parquet")
     assert t.num_rows == len(bib.drop_duplicates(["arxiv_id", "citation_key"]))
-    # lưới: 2 mô hình x 3 chính sách (A, B(w=0.3), C), đều có điểm Valid
+    # lưới: 2 mô hình x 4 chính sách (A, B(ρ=0.3), C, D), đều có điểm chọn (CV + Valid) và điểm Valid
     grid = pd.read_csv(out / "ablation_valid.csv")
-    assert len(grid) == 6 and set(grid["policy"]) == {"A", "B(w=0.3)", "C"} and grid["fitted"].all()
+    assert len(grid) == 8 and set(grid["policy"]) == {"A", "B(ρ=0.3)", "C", "D"} and grid["fitted"].all()
+    assert grid["sel_mrr"].notna().all() and grid["sel_cv_mrr"].notna().all() and "valid_manual_no_id_mrr" in grid
+    sel = pd.read_csv(out / "selection.csv")
+    assert set(sel["model"]) == {"logreg", "lgbm"} and sel["final"].sum() <= 1
+    assert {"delta", "ci90_lo", "ci90_hi", "significant", "within_1se_of_best"} <= set(sel.columns)
+    ps = pd.read_csv(out / "policy_selection.csv")
+    assert len(ps) == 8 and ps.groupby("model")["chosen"].sum().eq(1).all()
     res = pd.read_csv(out / "results.csv")
     assert {"baseline", "logreg", "lgbm"} <= set(res["model"]) and set(res["partition"]) == {"valid", "test"}
-    assert res["final"].sum() == 6                                # 2 tập x 3 nhóm của mô hình cuối
+    assert res["final"].sum() == 2 * len(R.REPORT_GROUPS)         # 2 tập x mọi nhóm của mô hình cuối
+    assert {"no_id", "manual_no_id", "masked_manual"} <= set(res["group"])
+    pstats = pd.read_csv(out / "policy_stats.csv")
+    c = pstats.set_index("policy").loc["C"]
+    assert c["tong_trong_so_auto"] == pytest.approx(c["tong_trong_so_manual"], rel=1e-3)
+    assert pstats.set_index("policy").loc["D", "nhom_che_tieu_de"] >= 0
     fs = pd.read_csv(out / "feature_stats.csv")
     assert len(fs) == 17 and (fs.set_index("feature").loc["title_lev_sim", "chenh_lech"] > 0)
     log = (out / "run.log").read_text(encoding="utf-8")

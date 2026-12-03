@@ -14,13 +14,18 @@ from src.m3_matching.data.papers import Paper
 from src.m3_matching.evaluation import K
 from src.m3_matching.labeling.label_checks import check_labels
 from src.m3_matching.modeling import features as feat
-from src.m3_matching.modeling.batches import build_train_batch
+from src.m3_matching.modeling.batches import auto_row_weight, build_train_batch
 from src.m3_matching.modeling.matching_model import MatchingModel
 from src.m3_matching.modeling.models import ModelSpec
-from src.m3_matching.modeling.policies import RULE_MASK_FEATURES, TrainPolicy
+from src.m3_matching.modeling.policies import (
+    RULE_MASK_FEATURES,
+    TrainPolicy,
+    is_title_rule,
+)
 
-#: Nhóm entry trong báo cáo MRR: tất cả, bài gán tay, bài gán tự động.
-REPORT_GROUPS: tuple[str, ...] = ("overall", MANUAL, AUTO)
+#: Nhóm entry trong báo cáo MRR: tất cả, bài gán tay, bài gán tự động; entry KHÔNG ghi arXiv ID
+#: (chỉ số khớp mờ thật, review PR #17 mục 2); và stress test che ``arxiv_id_in_fields`` trên bài manual.
+REPORT_GROUPS: tuple[str, ...] = ("overall", MANUAL, AUTO, "no_id", "manual_no_id", "masked_manual")
 
 
 def _missing_rate(col: pd.Series) -> float:
@@ -151,28 +156,69 @@ def feature_stats(papers: Sequence[Paper]) -> pd.DataFrame:
 
 
 def policy_stats(papers: Sequence[Paper], policies: Sequence[TrainPolicy]) -> pd.DataFrame:
-    """Với mỗi chính sách: số nhóm (entry), số cặp, số nhóm manual/auto, tổng trọng số, số nhóm bị che."""
+    """Mỗi chính sách: số nhóm (entry) manual/auto, trọng số một entry auto, tổng trọng số từng nguồn,
+    số nhóm bị che theo luật URL và theo luật tiêu đề."""
     source = {p.arxiv_id: p.source for p in papers}
-    masked_rules = set(RULE_MASK_FEATURES)
     rule_of = {(p.arxiv_id, r.citation_key): r.rule for p in papers for r in p.label_records}
     rows = []
     for pol in policies:
-        w_auto = pol.w_auto if pol.include_auto_matched else None
+        share = pol.auto_share if pol.include_auto_matched else None
         b = build_train_batch(papers, pol, filled=False)
         if b is None:
-            rows.append(dict(policy=pol.label, w_auto=w_auto, so_nhom=0, so_cap=0, nhom_manual=0,
-                             nhom_auto=0, tong_trong_so=0.0, nhom_bi_che=0))
+            rows.append(dict(policy=pol.label, auto_share=share, so_nhom=0, so_cap=0, nhom_manual=0,
+                             nhom_auto=0, w_moi_entry_auto=0.0, tong_trong_so_manual=0.0,
+                             tong_trong_so_auto=0.0, nhom_che_url=0, nhom_che_tieu_de=0))
             continue
         q = [tuple(x) for x in b.query_ids]
         n_auto = sum(source[a] == AUTO for a, _ in q)
-        total_weight = float(b.sample_weight.sum()) if b.sample_weight is not None else float(b.n_pairs)
+        n_manual = b.n_queries - n_auto
+        w = auto_row_weight(n_manual, n_auto, pol.auto_share) if n_auto else 0.0
+        rules = [rule_of.get(k) for k in q if source[k[0]] == AUTO]
         rows.append(dict(
-            policy=pol.label, w_auto=w_auto,
-            so_nhom=b.n_queries, so_cap=b.n_pairs, nhom_manual=b.n_queries - n_auto, nhom_auto=n_auto,
-            tong_trong_so=round(total_weight, 1),
-            nhom_bi_che=sum(1 for k in q if pol.mask_rule_features and rule_of.get(k) in masked_rules),
+            policy=pol.label, auto_share=share,
+            so_nhom=b.n_queries, so_cap=b.n_pairs, nhom_manual=n_manual, nhom_auto=n_auto,
+            w_moi_entry_auto=round(w, 6), tong_trong_so_manual=float(n_manual),
+            tong_trong_so_auto=round(w * n_auto, 1),
+            nhom_che_url=sum(1 for r in rules if pol.mask_rule_features and r in RULE_MASK_FEATURES),
+            nhom_che_tieu_de=sum(1 for r in rules if pol.mask_rule_features and pol.mask_title_rules
+                                 and is_title_rule(r)),
         ))
     return pd.DataFrame(rows)
+
+
+def positive_by_source(papers: Sequence[Paper], feature: str = "title_lev_sim") -> pd.DataFrame:
+    """Phân phối ``feature`` của CẶP ĐÚNG trên Train, tách manual / auto (và theo luật auto).
+
+    Minh họa thiên lệch "ca dễ" của nhãn auto (review PR #17 mục 3): luật tiêu đề chỉ bắt được cặp
+    có tiêu đề gần như trùng, nên cặp đúng của auto dồn về ``title_lev_sim`` ~ 1.
+    """
+    j = feat.FEATURE_NAMES.index(feature)
+    vals: dict[str, list[float]] = {}
+    for p in papers:
+        if p.partition != "train" or p.tensor is None or not p.candidates:
+            continue
+        index = {k: i for i, k in enumerate(p.keys)}
+        ids = list(p.candidate_ids)
+        for r in p.label_records:
+            i = index.get(r.citation_key)
+            if r.status != MATCHED or i is None or r.groundtruth not in ids:
+                continue
+            v = float(p.tensor[i, ids.index(r.groundtruth), j])
+            vals.setdefault(p.source, []).append(v)
+            if p.source == AUTO:
+                vals.setdefault(f"auto:{r.rule}", []).append(v)
+    rows = []
+    for name, v in vals.items():
+        a = np.asarray(v, dtype=float)
+        ok = a[~np.isnan(a)]
+        q = np.quantile(ok, [0.05, 0.25, 0.5, 0.75]) if ok.size else [np.nan] * 4
+        rows.append(dict(nhom=name, feature=feature, so_cap_dung=int(a.size), ti_le_nan=float(np.isnan(a).mean()),
+                         p05=q[0], p25=q[1], trung_vi=q[2], p75=q[3],
+                         ti_le_tu_095=float((ok >= 0.95).mean()) if ok.size else np.nan))
+    order = {MANUAL: 0, AUTO: 1}
+    rows.sort(key=lambda r: (order.get(r["nhom"], 2), r["nhom"]))
+    return pd.DataFrame(rows, columns=["nhom", "feature", "so_cap_dung", "ti_le_nan", "p05", "p25", "trung_vi",
+                                       "p75", "ti_le_tu_095"]).round(4)
 
 
 def group_metrics(report: Mapping[str, Any], prefix: str) -> dict[str, Any]:

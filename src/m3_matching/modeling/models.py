@@ -47,15 +47,29 @@ class ModelSpec:
     trainable: bool = True
 
 
-def make_specs(seed: int = 0, n_estimators: int = 300, which: Sequence[str] | None = None
+#: Số cây mặc định của LightGBM (trước đây 300).
+DEFAULT_TREES = 200
+
+
+def gbm_params(seed: int = 0, n_estimators: int = DEFAULT_TREES) -> dict[str, Any]:
+    """Tham số LightGBM có regularization chặt hơn (review PR #17).
+
+    Mỗi dòng là một *cặp* (entry, ứng viên), Train có hàng trăm nghìn cặp nhưng chỉ ~650 entry
+    manual, nên cây nhỏ và lá lớn giảm khả năng học thuộc nhiễu: ``num_leaves`` 15 -> 7,
+    ``min_child_samples`` 10 -> 50, lấy mẫu dòng/cột 80% mỗi cây, 200 cây thay vì 300.
+    """
+    return dict(n_estimators=n_estimators, learning_rate=0.05, num_leaves=7, min_child_samples=50,
+                subsample=0.8, subsample_freq=1, colsample_bytree=0.8, reg_lambda=1.0,
+                random_state=seed, n_jobs=1, verbose=-1, deterministic=True, force_row_wise=True)
+
+
+def make_specs(seed: int = 0, n_estimators: int = DEFAULT_TREES, which: Sequence[str] | None = None
                ) -> dict[str, ModelSpec]:
     """Naive baseline, Logistic Regression, LightGBM pointwise, LightGBM LambdaRank."""
     from lightgbm import LGBMClassifier
     from sklearn.linear_model import LogisticRegression
 
-    gbm = dict(n_estimators=n_estimators, learning_rate=0.05, num_leaves=15, min_child_samples=10,
-               reg_lambda=1.0, random_state=seed, n_jobs=1, verbose=-1,
-               deterministic=True, force_row_wise=True)
+    gbm = gbm_params(seed, n_estimators)
     specs = {
         NAIVE_NAME: ModelSpec(NAIVE_NAME, lambda: FeatureRankBaseline("title_lev_sim"),
                               filled=False, trainable=False),  # ứng viên thiếu tiêu đề xếp sau cùng

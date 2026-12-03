@@ -98,9 +98,15 @@ def mrr_report(
     *,
     sources: Sequence[str] | None = None,
     arxiv_ids: Sequence[str] | None = None,
+    strata: Sequence[str] | None = None,
     k: int = K,
 ) -> dict[str, Any]:
-    """Báo cáo MRR@k: chung, theo nguồn nhãn (manual/auto) và theo từng bài."""
+    """Báo cáo MRR@k: chung, theo nguồn nhãn (manual/auto), theo tầng và theo từng bài.
+
+    ``strata`` (ví dụ ``"id"`` / ``"no_id"``: entry có ghi arXiv ID hay không) thêm các nhóm
+    ``<tầng>`` và ``<nguồn>_<tầng>`` (``manual_no_id``...). Entry có ID gần như được feature
+    ``arxiv_id_in_fields`` giải hộ, nên ``manual_no_id`` phản ánh khả năng khớp mờ thật.
+    """
     rr = reciprocal_ranks(predicted, truth, k)
     answerable = np.array([t is not None for t in truth], dtype=bool)
     report: dict[str, Any] = {"k": k, "overall": _summary(rr, answerable, k)}
@@ -128,6 +134,20 @@ def mrr_report(
                 row["source"] = str(np.asarray(list(sources))[sel][0])
             by_pub[str(pid)] = row
         report["by_publication"] = by_pub
+
+    if strata is not None:
+        st = np.asarray(list(strata), dtype=object)
+        if st.shape != rr.shape:
+            raise ValueError("strata phải có một phần tử cho mỗi entry")
+        names = list(dict.fromkeys(st.tolist()))
+        for name in names:
+            sel = st == name
+            report[str(name)] = _summary(rr[sel], answerable[sel], k)
+            if sources is not None:
+                src = np.asarray(list(sources))
+                for s_name in SOURCES:
+                    both = sel & (src == s_name)
+                    report[f"{s_name}_{name}"] = _summary(rr[both], answerable[both], k)
     return report
 
 
@@ -138,6 +158,7 @@ def evaluate_ranking(
     *,
     sources: Sequence[str] | None = None,
     arxiv_ids: Sequence[str] | None = None,
+    strata: Sequence[str] | None = None,
     k: int = K,
 ) -> dict[str, Any]:
     """Xếp hạng ``batch`` bằng ``model.rank_ids`` rồi tính :func:`mrr_report`.
@@ -148,7 +169,47 @@ def evaluate_ranking(
     if batch.n_queries != len(truth):
         raise ValueError(f"batch có {batch.n_queries} query nhưng truth có {len(truth)}")
     predicted = [list(row) for row in model.rank_ids(batch, k)]
-    return mrr_report(predicted, truth, sources=sources, arxiv_ids=arxiv_ids, k=k)
+    return mrr_report(predicted, truth, sources=sources, arxiv_ids=arxiv_ids, strata=strata, k=k)
+
+
+def bootstrap_mrr_delta(
+    rr_a: Sequence[float],
+    rr_b: Sequence[float],
+    groups: Sequence[str],
+    *,
+    n_boot: int = 2000,
+    seed: int = 0,
+    alpha: float = 0.10,
+) -> dict[str, float]:
+    """Bootstrap theo cặp, lấy mẫu lại theo NHÓM (bài báo): MRR(a) − MRR(b) trên cùng các entry.
+
+    Các entry trong một bài tương quan với nhau, nên đơn vị lấy mẫu là bài chứ không phải entry.
+    Mỗi lần lấy mẫu: chọn có hoàn lại ``n_bai`` bài, MRR = tổng rr / tổng số entry của các bài đó.
+    Trả về ``delta`` (trên dữ liệu gốc), ``se`` (độ lệch chuẩn bootstrap), ``lo``/``hi`` (khoảng
+    tin cậy ``1 − alpha``) và ``p_le_0`` (tỉ lệ lần lấy mẫu có delta <= 0).
+    """
+    a = np.asarray(rr_a, dtype=np.float64)
+    b = np.asarray(rr_b, dtype=np.float64)
+    g = np.asarray(list(groups), dtype=object)
+    if not (a.shape == b.shape == g.shape):
+        raise ValueError("rr_a, rr_b, groups phải cùng độ dài")
+    nan = float("nan")
+    if a.size == 0:
+        return dict(delta=nan, se=nan, lo=nan, hi=nan, p_le_0=nan, n_groups=0)
+    names, inv = np.unique(g, return_inverse=True)
+    d_sum = np.bincount(inv, weights=a - b, minlength=names.size)
+    cnt = np.bincount(inv, minlength=names.size).astype(np.float64)
+    rng = np.random.default_rng(seed)
+    idx = rng.integers(0, names.size, size=(n_boot, names.size))
+    deltas = d_sum[idx].sum(axis=1) / cnt[idx].sum(axis=1)
+    return dict(
+        delta=float((a - b).mean()),
+        se=float(deltas.std(ddof=1)) if n_boot > 1 else 0.0,
+        lo=float(np.quantile(deltas, alpha / 2)),
+        hi=float(np.quantile(deltas, 1 - alpha / 2)),
+        p_le_0=float((deltas <= 0).mean()),
+        n_groups=int(names.size),
+    )
 
 
 class BaselineNotBeatenError(RuntimeError):

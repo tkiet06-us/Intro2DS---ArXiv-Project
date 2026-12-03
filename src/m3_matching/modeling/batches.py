@@ -5,7 +5,7 @@ import hashlib
 import logging
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +13,10 @@ import numpy as np
 
 from src.m3_matching.data.labels import MANUAL, MATCHED
 from src.m3_matching.data.papers import Paper
-from src.m3_matching.evaluation import K, evaluate_ranking, mrr_report
+from src.m3_matching.evaluation import K, evaluate_ranking, mrr_report, reciprocal_ranks
 from src.m3_matching.modeling import features as feat
 from src.m3_matching.modeling.matching_model import MatchingModel, RankingBatch
-from src.m3_matching.modeling.policies import RULE_MASK_FEATURES, TrainPolicy
+from src.m3_matching.modeling.policies import TrainPolicy
 from src.schemas import Bibtex, Reference
 
 # Giữ tên logger cũ của train.py để log không đổi.
@@ -106,14 +106,32 @@ def rows_batch(
     )
 
 
+#: Tầng của entry khi báo cáo: có ghi arXiv ID trong url/journal/doi/chuỗi thô hay không.
+ID, NO_ID = "id", "no_id"
+STRATA: tuple[str, ...] = (ID, NO_ID)
+_ARXIV_COL = feat.FEATURE_NAMES.index("arxiv_id_in_fields")
+
+
+def entry_has_arxiv_id(paper: Paper, row: int) -> bool:
+    """Entry ``row`` có ghi arXiv ID: ``arxiv_id_in_fields`` thô khác NaN ở ít nhất một ứng viên."""
+    if paper.tensor is None or paper.tensor.shape[1] == 0:
+        return False
+    return bool(np.any(~np.isnan(paper.tensor[row, :, _ARXIV_COL])))
+
+
 @dataclass
 class EvalSet:
-    """Các entry matched của một nhóm bài (tập |Q| khi tính MRR). ``truth`` luôn là một arXiv ID."""
+    """Các entry matched của một nhóm bài (tập |Q| khi tính MRR). ``truth`` luôn là một arXiv ID.
+
+    ``strata``: ``"id"`` nếu entry có ghi arXiv ID (feature ``arxiv_id_in_fields`` gần như giải
+    quyết hộ), ``"no_id"`` nếu không (phản ánh khả năng khớp mờ thật).
+    """
 
     batch: RankingBatch | None
     truth: list[str | None]
     sources: list[str]
     arxiv_ids: list[str]
+    strata: list[str] = field(default_factory=list)
 
 
 def build_eval_set(papers: Sequence[Paper], filled: bool) -> EvalSet:
@@ -121,6 +139,7 @@ def build_eval_set(papers: Sequence[Paper], filled: bool) -> EvalSet:
     truth: list[str | None] = []
     sources: list[str] = []
     ids: list[str] = []
+    strata: list[str] = []
     for p in papers:
         index = {k: i for i, k in enumerate(p.keys)}
         rows, gold = [], []
@@ -135,7 +154,8 @@ def build_eval_set(papers: Sequence[Paper], filled: bool) -> EvalSet:
         truth += gold
         sources += [p.source] * len(rows)
         ids += [p.arxiv_id] * len(rows)
-    return EvalSet(RankingBatch.concat(batches) if batches else None, truth, sources, ids)
+        strata += [ID if entry_has_arxiv_id(p, i) else NO_ID for i in rows]
+    return EvalSet(RankingBatch.concat(batches) if batches else None, truth, sources, ids, strata)
 
 
 class EvalCache:
@@ -152,30 +172,83 @@ class EvalCache:
         return self._cache[key]
 
 
+def mask_eval_batch(batch: RankingBatch, features: Sequence[str]) -> RankingBatch:
+    """Che ``features`` (và cột ``composite_*`` phụ thuộc) ở MỌI query: dùng cho stress test."""
+    cols = feat.columns_to_mask(list(features))
+    return batch.with_features_masked(np.ones(batch.n_queries, dtype=bool), cols)
+
+
 def evaluate_partition(model: MatchingModel, filled: bool, cache: EvalCache,
-                       partition: str, k: int = K) -> dict[str, Any]:
+                       partition: str, k: int = K,
+                       mask_features: Sequence[str] | None = None) -> dict[str, Any]:
+    """MRR@k của ``partition``, tách theo nguồn nhãn, tầng id/no_id và theo bài.
+
+    ``mask_features``: đặt NaN các feature này lúc đánh giá (stress test, ví dụ
+    ``["arxiv_id_in_fields"]`` để đo khả năng khớp khi không dựa vào ID ghi sẵn).
+    """
     es = cache.get(partition, filled)
     if es.batch is None:
-        return mrr_report([], [], sources=[], arxiv_ids=[], k=k)
-    return evaluate_ranking(model, es.batch, es.truth, sources=es.sources,
-                            arxiv_ids=es.arxiv_ids, k=k)
+        return mrr_report([], [], sources=[], arxiv_ids=[], strata=[], k=k)
+    batch = mask_eval_batch(es.batch, mask_features) if mask_features else es.batch
+    return evaluate_ranking(model, batch, es.truth, sources=es.sources,
+                            arxiv_ids=es.arxiv_ids, strata=es.strata, k=k)
+
+
+#: Feature bị che trong stress test lúc đánh giá (review PR #17, mục 2).
+STRESS_MASK: tuple[str, ...] = ("arxiv_id_in_fields",)
+
+
+def evaluate_with_stress(model: MatchingModel, filled: bool, cache: EvalCache,
+                         partition: str, k: int = K) -> dict[str, Any]:
+    """:func:`evaluate_partition` + nhóm ``masked_<nhóm>``: cùng tập entry nhưng che ``STRESS_MASK``.
+
+    Stress test, không phải chỉ số chính: LightGBM đưa NaN vào nhánh "thiếu" đã học, nên kết
+    quả xấp xỉ việc coi mọi entry như entry không ghi ID. Chỉ số tự nhiên là nhóm ``no_id``.
+    """
+    rep = evaluate_partition(model, filled, cache, partition, k)
+    masked = evaluate_partition(model, filled, cache, partition, k, mask_features=STRESS_MASK)
+    for g in ("overall", MANUAL, "auto"):
+        if g in masked:
+            rep[f"masked_{g}"] = masked[g]
+    return rep
+
+
+def entry_reciprocal_ranks(model: MatchingModel, es: EvalSet, k: int = K) -> np.ndarray:
+    """Reciprocal rank của từng entry trong ``es`` (cùng thứ tự ``es.truth``)."""
+    if es.batch is None:
+        return np.zeros(0)
+    return reciprocal_ranks([list(r) for r in model.rank_ids(es.batch, k)], es.truth, k)
+
+
+def auto_row_weight(n_manual: int, n_auto: int, auto_share: float) -> float:
+    """Trọng số một entry auto để tổng trọng số auto = ``auto_share`` × tổng trọng số manual.
+
+    Manual mỗi entry 1.0. Không có entry manual (chế độ chỉ có nhãn auto) thì auto nhận 1.0.
+    """
+    if n_auto == 0:
+        return 0.0
+    if n_manual == 0:
+        return 1.0
+    return float(auto_share) * n_manual / n_auto
 
 
 def build_train_batch(papers: Sequence[Paper], policy: TrainPolicy, filled: bool) -> RankingBatch | None:
     """Batch huấn luyện: chỉ các cặp matched của bài Train; ``None`` nếu không có hàng nào.
 
-    Manual matched trọng số 1.0; auto matched (khi ``include_auto_matched``) trọng số
-    ``policy.w_auto``. Entry no-match / unresolved không phải nhãn nên bị bỏ qua.
+    Manual matched trọng số 1.0 mỗi entry. Auto matched (khi ``include_auto_matched``) trọng số
+    :func:`auto_row_weight`, tức tổng trọng số auto = ``policy.auto_share`` × tổng manual, tính
+    trên chính các bài được đưa vào (mỗi fold CV tự tính lại). Entry no-match / unresolved
+    không phải nhãn nên bị bỏ qua. Feature trùng luật được che theo ``policy.mask_columns``.
     """
-    batches: list[RankingBatch] = []
-    rules: list[str | None] = []
+    per_paper: list[tuple[Paper, list[int], list[str | None], list[bool], list[str | None]]] = []
+    n_manual = n_auto = 0
     for p in papers:
         if p.partition != "train":  # chốt chặn rò rỉ: Valid/Test không bao giờ vào huấn luyện
             continue
         if not p.candidates:  # pool rỗng: không có cặp nào để học
             continue
         index = {k: i for i, k in enumerate(p.keys)}
-        rows, gold, weights, row_rules = [], [], [], []
+        rows, gold, is_auto, row_rules = [], [], [], []
         for rec in p.label_records:
             i = index.get(rec.citation_key)
             if i is None:
@@ -183,25 +256,36 @@ def build_train_batch(papers: Sequence[Paper], policy: TrainPolicy, filled: bool
             if rec.status != MATCHED:  # no-match / unresolved: không phải nhãn
                 continue
             if p.source == MANUAL:
-                w, rule = 1.0, None
+                auto, rule = False, None
             elif policy.include_auto_matched:
-                w, rule = policy.w_auto, rec.rule
+                auto, rule = True, rec.rule
             else:
                 continue
             rows.append(i)
             gold.append(rec.groundtruth)
-            weights.append(w)
+            is_auto.append(auto)
             row_rules.append(rule)
         if rows:
-            batches.append(rows_batch(p, rows, filled, y_gold=gold, weights=weights))
-            rules += row_rules
-    if not batches:
+            per_paper.append((p, rows, gold, is_auto, row_rules))
+            n_auto += sum(is_auto)
+            n_manual += len(is_auto) - sum(is_auto)
+    if not per_paper:
         return None
+    w_auto = auto_row_weight(n_manual, n_auto, policy.auto_share)
+    batches: list[RankingBatch] = []
+    rules: list[str | None] = []
+    for p, rows, gold, is_auto, row_rules in per_paper:
+        weights = [w_auto if a else 1.0 for a in is_auto]
+        batches.append(rows_batch(p, rows, filled, y_gold=gold, weights=weights))
+        rules += row_rules
     batch = RankingBatch.concat(batches)
-    if policy.mask_rule_features:
-        arr = np.array(rules, dtype=object)
-        for rule, cols in RULE_MASK_FEATURES.items():
-            sel = arr == rule
-            if sel.any():
-                batch = batch.with_features_masked(sel, feat.columns_to_mask(cols))
+    groups: dict[tuple[str, ...], list[int]] = {}
+    for q, rule in enumerate(rules):
+        cols = feat.columns_to_mask(policy.mask_columns(rule)) if policy.mask_columns(rule) else []
+        if cols:
+            groups.setdefault(tuple(cols), []).append(q)
+    for cols, qs in groups.items():
+        sel = np.zeros(batch.n_queries, dtype=bool)
+        sel[qs] = True
+        batch = batch.with_features_masked(sel, list(cols))
     return batch

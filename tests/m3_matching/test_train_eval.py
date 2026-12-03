@@ -270,41 +270,107 @@ def test_policy_A_is_manual_matched_only(papers):
     assert all(y.sum() == 1 for y, _ in _pairs(b).values())      # chỉ hàng có đáp án
 
 
+def _src_counts(batch, papers):
+    src = {p.arxiv_id: p.source for p in papers}
+    n_auto = sum(src[q[0]] == "auto" for q in batch.query_ids)
+    return batch.n_queries - n_auto, n_auto
+
+
 def test_policy_B_adds_auto_matched_with_weight_and_masks_rule_feature(papers):
     b = T.build_train_batch(papers, T.TrainPolicy("B", True, 0.3, True), filled=False)
+    n_manual, n_auto = _src_counts(b, papers)
+    w_expected = 0.3 * n_manual / n_auto
     auto_by_key = {(p.arxiv_id, r.citation_key): r for p in papers if p.partition == "train" and p.source == "auto"
                    for r in p.label_records}
     col = F.FEATURE_NAMES.index("arxiv_id_in_fields")
+    title_cols = [F.FEATURE_NAMES.index(c) for c in T.TITLE_FEATURES]
     seen_auto, seen_url = 0, 0
     for (aid, key), (y, w), o, g in zip(b.query_ids, [_pairs(b)[q] for q in b.query_ids], b.offsets, b.groups):
         rec = auto_by_key.get((aid, key))
         if rec is None:
+            assert (w == 1.0).all()                              # manual: 1.0 mỗi entry
             continue
         seen_auto += 1
         assert rec.status == "matched" and y.sum() == 1          # unresolved KHÔNG vào (không phải mẫu âm)
-        assert (w == 0.3).all()
+        assert np.allclose(w, w_expected)
         if rec.rule == "arxiv_in_url":
             seen_url += 1
-            assert np.isnan(b.X[o:o + g, col]).all()             # che feature trùng luật
+            assert np.isnan(b.X[o:o + g, col]).all()             # che feature trùng luật URL
         else:
-            assert not np.isnan(b.X[o:o + g, col]).all() or True
+            assert not np.isnan(b.X[o:o + g][:, title_cols]).all()   # B KHÔNG che feature tiêu đề
     assert seen_auto > 0 and seen_url > 0
 
 
-def test_policy_grid_is_A_B_C_only():
-    assert [p.label for p in T.policy_grid((0.1, 0.3))] == ["A", "B(w=0.1)", "B(w=0.3)", "C"]
+def test_auto_share_sets_total_auto_weight_relative_to_manual(papers):
+    for share in (0.25, 0.5, 1.0):
+        b = T.build_train_batch(papers, T.TrainPolicy("B", True, share, True), filled=False)
+        n_manual, n_auto = _src_counts(b, papers)
+        w = np.array([ww[0] for _, ww in (_pairs(b)[q] for q in b.query_ids)])
+        src = np.array([p_src for p_src in ({p.arxiv_id: p.source for p in papers}[q[0]] for q in b.query_ids)])
+        assert w[src == "manual"].sum() == pytest.approx(n_manual)
+        assert w[src == "auto"].sum() == pytest.approx(share * n_manual)   # tổng auto = ρ × tổng manual
+    assert T.auto_row_weight(0, 10, 0.5) == 1.0                  # chỉ có auto: trọng số 1.0
+    assert T.auto_row_weight(5, 0, 0.5) == 0.0
 
 
-def test_policy_C_weights_manual_and_auto_equally_matched_only(papers):
-    c = T.policy_grid()[-1]
-    assert c.label == "C" and c.w_auto == 1.0 and c.mask_rule_features and c.include_auto_matched
+def test_policy_grid_is_A_B_C_D_simplest_first():
+    assert [p.label for p in T.policy_grid()] == ["A", "B(ρ=0.5)", "C", "D"]
+    assert [p.label for p in T.policy_grid((0.25, 0.5, 1.0))] == ["A", "B(ρ=0.25)", "B(ρ=0.5)", "C", "D"]
+
+
+def test_policy_C_weights_auto_total_equal_to_manual_matched_only(papers):
+    c = T.policy_grid()[-2]
+    assert c.label == "C" and c.auto_share == 1.0 and c.mask_rule_features and c.include_auto_matched
+    assert not c.mask_title_rules
     b = T.build_train_batch(papers, c, filled=False)
-    pairs = _pairs(b)
-    assert all((w == 1.0).all() for _, w in pairs.values())        # manual = auto = 1.0
+    n_manual, n_auto = _src_counts(b, papers)
     sources = {p.arxiv_id: p.source for p in papers}
     assert {sources[q[0]] for q in b.query_ids} == {"manual", "auto"}
+    total_auto = sum(w[0] for q, (_, w) in _pairs(b).items() if sources[q[0]] == "auto")
+    assert total_auto == pytest.approx(n_manual)
     b03 = T.build_train_batch(papers, T.TrainPolicy("B", True, 0.3, True), filled=False)
     assert b.n_queries == b03.n_queries and np.array_equal(b.X, b03.X, equal_nan=True)  # khác B chỉ ở trọng số
+
+
+def test_policy_D_masks_all_title_and_composite_features_for_title_rule_rows(papers):
+    from src.m3_matching.modeling.policies import is_title_rule
+    d = T.policy_grid()[-1]
+    assert d.label == "D" and d.mask_title_rules and d.auto_share == 1.0
+    b = T.build_train_batch(papers, d, filled=False)
+    c = T.build_train_batch(papers, T.policy_grid()[-2], filled=False)
+    assert b.n_queries == c.n_queries and np.array_equal(b.sample_weight, c.sample_weight)
+    rule_of = {(p.arxiv_id, r.citation_key): r.rule for p in papers if p.source == "auto" for r in p.label_records}
+    masked = [F.FEATURE_NAMES.index(n) for n in F.columns_to_mask(list(T.TITLE_FEATURES))]
+    assert {F.FEATURE_NAMES[j] for j in masked} >= {"composite_rank_in_pool", "composite_margin",
+                                                    "composite_col_rank_in_paper"}
+    kept = [j for j in range(len(F.FEATURE_NAMES)) if j not in masked]
+    n_title = 0
+    for q, o, g in zip(b.query_ids, b.offsets, b.groups):
+        rule = rule_of.get(tuple(q))
+        rows = slice(o, o + g)
+        if is_title_rule(rule):
+            n_title += 1
+            assert np.isnan(b.X[rows][:, masked]).all()
+            assert np.array_equal(b.X[rows][:, kept], c.X[rows][:, kept], equal_nan=True)  # cột khác giữ nguyên
+        else:
+            assert np.array_equal(b.X[rows], c.X[rows], equal_nan=True)  # manual / luật URL: như C
+    assert n_title > 0
+
+
+def test_policy_mask_columns_by_rule():
+    a, c, d = T.TrainPolicy("A"), T.policy_grid()[-2], T.policy_grid()[-1]
+    assert a.mask_columns("arxiv_in_url") == []
+    assert c.mask_columns("arxiv_in_url") == ["arxiv_id_in_fields"]
+    assert c.mask_columns("title_lev>=0.90|m0.05|any|mutual") == []
+    assert d.mask_columns("title_lev_compact>=1.00|any") == list(T.TITLE_FEATURES)
+    assert d.mask_columns(None) == []
+
+
+def test_policy_rule_names_match_auto_label():
+    from src.m3_matching.labeling import auto_label as AL
+    from src.m3_matching.modeling import policies as P
+    assert P.ARXIV_RULE == AL.ARXIV_RULE
+    assert all(P.is_title_rule(r) for r in AL.RULES_NAME if r != AL.ARXIV_RULE)
 
 
 def test_no_policy_trains_on_unmatched_entries(papers):
@@ -377,20 +443,121 @@ def test_lopo_never_trains_on_held_out_paper(papers, monkeypatch):
         assert held not in ids and len(ids) == len(train) - 1
 
 
-def test_select_policy_breaks_ties_with_lopo():
-    pols = T.policy_grid((0.1,))
-    mk = lambda lab, vm, lopo: dict(model="m", label=lab, fitted=True,  # noqa: E731
-                                    valid_manual=vm, valid_overall=vm, lopo_manual=lopo)
-    rows = [mk("A", 0.6, 0.5), mk("B(w=0.1)", 0.6, 0.7), mk("C", 0.55, 0.9)]
-    assert T.select_policy(rows, "m", pols).label == "B(w=0.1)"
-    nan = float("nan")
-    rows2 = [mk("A", nan, 0.1), dict(mk("B(w=0.1)", 0.4, nan))]
-    assert T.select_policy(rows2, "m", pols).label == "B(w=0.1)"
-    assert T.select_policy([], "m", pols) is None
+def _ev(rr, groups):
+    from src.m3_matching.modeling.selection import Evidence
+    return Evidence(np.asarray(rr, float), np.asarray(groups, dtype=object), np.asarray(["valid"] * len(rr), dtype=object))
+
+
+def test_one_se_choice_prefers_simplest_within_one_se():
+    groups = [f"p{i // 4}" for i in range(40)]                 # 10 bài x 4 entry
+    rng = np.random.default_rng(0)
+    base = rng.uniform(0.3, 0.8, 40)
+    bump = np.repeat([0.1, -0.08] * 5, 4)                       # hơn/kém xen kẽ theo bài: trung bình +0.01
+    chosen, rows = T.one_se_choice([("A", _ev(base, groups)), ("C", _ev(base + bump, groups))])
+    assert chosen == "A" and rows[1]["is_best"] and rows[0]["within_1se"]
+
+
+def test_one_se_choice_takes_clear_winner_and_checks_alignment():
+    groups = [f"p{i // 4}" for i in range(40)]
+    weak, strong = np.full(40, 0.2), np.full(40, 0.9)
+    chosen, _ = T.one_se_choice([("A", _ev(weak, groups)), ("C", _ev(strong, groups))])
+    assert chosen == "C"
+    assert T.one_se_choice([]) == (None, [])
+    with pytest.raises(ValueError):
+        T.one_se_choice([("A", _ev(weak, groups)), ("C", _ev(strong, groups[::-1]))])
+
+
+def test_manual_folds_are_disjoint_deterministic_and_manual_train_only(papers):
+    train = [p for p in papers if p.partition == "train"]
+    folds = T.manual_folds(train, 3, seed=1)
+    ids = [p.arxiv_id for f in folds for p in f]
+    assert len(ids) == len(set(ids)) == sum(p.source == "manual" for p in train)
+    assert all(p.source == "manual" and p.partition == "train" for f in folds for p in f)
+    assert [[p.arxiv_id for p in f] for f in folds] == [[p.arxiv_id for p in f] for f in T.manual_folds(train, 3, 1)]
+    assert T.manual_folds(train, 1) == [] and T.manual_folds(train[:0], 5) == []
+
+
+def test_cv_never_trains_on_held_out_fold(papers, monkeypatch):
+    from src.m3_matching.modeling import selection as SEL
+    calls = []
+    real = SEL.fit_policy
+
+    def spy(spec, ps, pol):
+        calls.append(frozenset(p.arxiv_id for p in ps))
+        return real(spec, ps, pol)
+
+    monkeypatch.setattr(SEL, "fit_policy", spy)
+    specs = T.make_specs(0, 20, ["logreg"])
+    res = T.run_selection(specs, papers, [T.TrainPolicy("A")], cv_folds=3, n_boot=50)
+    folds = T.manual_folds([p for p in papers if p.partition == "train"], 3, 0)
+    assert res.n_folds == len(folds) == 3 and len(calls) == 1 + len(folds)  # 1 lần fit cả Train + mỗi fold
+    held_out = {p.arxiv_id for p in papers if p.partition != "train"}
+    for fold, ids in zip(folds, calls[1:]):
+        assert not {p.arxiv_id for p in fold} & ids and not held_out & ids
+    ev = res.evidence[("logreg", "A")]
+    assert set(ev.parts) == {"cv", "valid"}
+    assert np.array_equal(ev.groups, res.baseline_evidence.groups)       # cùng tập entry với baseline
+
+
+# =============================================================== evaluate: tầng id/no_id, bootstrap
+def test_report_strata_split_id_and_no_id():
+    rep = E.mrr_report([["a"], ["z", "b"], ["c"]], ["a", "b", "c"], sources=["manual", "manual", "auto"],
+                       strata=["id", "no_id", "no_id"])
+    assert rep["id"]["mrr"] == 1.0 and rep["no_id"]["n"] == 2 and rep["no_id"]["mrr"] == pytest.approx(0.75)
+    assert rep["manual_no_id"]["mrr"] == 0.5 and rep["manual_id"]["n"] == 1 and rep["auto_id"]["n"] == 0
+
+
+def test_eval_set_strata_follow_arxiv_id_in_entry(papers):
+    test = [p for p in papers if p.partition in ("valid", "test")]
+    es = T.build_eval_set(test, filled=False)
+    assert len(es.strata) == len(es.truth) and set(es.strata) <= set(T.STRATA)
+    by_key = {(p.arxiv_id, e.citation_key): e for p in test for e in p.entries}
+    keys = [(q[0], q[1]) for q in es.batch.query_ids]
+    for k, st in zip(keys, es.strata):
+        assert (st == "id") == bool(F.extract_arxiv_ids(by_key[k].url))
+    assert "no_id" in es.strata
+
+
+def test_entry_has_arxiv_id_on_real_ids():
+    from src.m3_matching.modeling.batches import entry_has_arxiv_id
+    from src.schemas import Bibtex, Reference
+    ents = [Bibtex(arxiv_id="2401.00001", citation_key="a", entry_type="misc", title="Attention is all you need",
+                   authors=[], url="https://arxiv.org/abs/1706.03762v5"),
+            Bibtex(arxiv_id="2401.00001", citation_key="b", entry_type="misc", title="BERT", authors=[])]
+    refs = [Reference(arxiv_id="2401.00001", ref_arxiv_id="1706.03762", ref_title="Attention is all you need",
+                      ref_authors=[]),
+            Reference(arxiv_id="2401.00001", ref_arxiv_id="1810.04805", ref_title="BERT", ref_authors=[])]
+    p = T.Paper("2401.00001", "test", "manual", ents, refs)
+    p.tensor = F.build_feature_matrix(ents, refs)
+    assert entry_has_arxiv_id(p, 0) and not entry_has_arxiv_id(p, 1)
+
+
+def test_stress_mask_changes_only_masked_groups_and_never_the_cache(papers):
+    spec = T.make_specs(0, 20, ["logreg"])["logreg"]
+    model = T.fit_policy(spec, [p for p in papers if p.partition == "train"], T.TrainPolicy("A"))
+    cache = T.EvalCache(papers)
+    before = cache.get("test", True).batch.X.copy()
+    rep = T.evaluate_with_stress(model, True, cache, "test")
+    assert {"masked_overall", "masked_manual", "no_id", "manual_no_id"} <= set(rep)
+    assert np.array_equal(before, cache.get("test", True).batch.X, equal_nan=True)
+    assert rep["masked_manual"]["n"] == rep["manual"]["n"]
+    plain = T.evaluate_partition(model, True, cache, "test")
+    assert plain["overall"] == rep["overall"]
+
+
+def test_bootstrap_delta_resamples_publications():
+    d = E.bootstrap_mrr_delta([1, 1, 1, 1], [1, 1, 1, 1], ["a", "a", "b", "b"], n_boot=200)
+    assert d["delta"] == 0 and d["se"] == 0 and d["lo"] == d["hi"] == 0
+    d = E.bootstrap_mrr_delta([1, 1, 0.5, 0.5], [0, 0, 0.5, 0.5], ["a", "a", "b", "b"], n_boot=2000, seed=1)
+    assert d["delta"] == pytest.approx(0.5) and d["n_groups"] == 2
+    assert d["lo"] == 0.0 and d["hi"] == 1.0                    # 2 bài: mẫu toàn "b" cho 0, toàn "a" cho 1
+    assert math.isnan(E.bootstrap_mrr_delta([], [], [])["delta"])
+    with pytest.raises(ValueError):
+        E.bootstrap_mrr_delta([1], [1, 1], ["a"])
 
 
 # =============================================================== train: pipeline đầu-cuối
-def _run(tmp_path, seed=0, shuffle_test_labels=False, models=("logreg", "lgbm"), lopo=False, **kw):
+def _run(tmp_path, seed=0, shuffle_test_labels=False, models=("logreg", "lgbm"), cv_folds=3, **kw):
     ps, (bib, refs, split, files) = _papers(**kw)
     if shuffle_test_labels:
         rng = np.random.default_rng(123)
@@ -401,14 +568,16 @@ def _run(tmp_path, seed=0, shuffle_test_labels=False, models=("logreg", "lgbm"),
                 p.label_records = [T.LabelRecord(r.citation_key, g, "matched" if g else r.status if r.status != "matched" else "no_match_confirmed", r.rule, r.annotator)
                                    for r, g in zip(p.label_records, gts)]
     T.build_tensors(ps)
-    res = T.run_pipeline(ps, models=list(models), w_auto=(0.1, 0.5), lopo=lopo, seed=seed, n_estimators=40,
+    res = T.run_pipeline(ps, models=list(models), auto_share=(0.5,), cv_folds=cv_folds, n_boot=200, seed=seed,
+                         n_estimators=40,
                          out_dir=tmp_path / "m", reports_dir=tmp_path / "r", predictions_path=tmp_path / "pred.parquet")
     return ps, res
 
 
 def test_pipeline_end_to_end_beats_baseline_and_writes_valid_predictions(tmp_path):
     ps, res = _run(tmp_path, empty_pool_in_test=True)
-    assert res["final_model"] in ("logreg", "lgbm") and res["vs_baseline_valid"][res["final_model"]]["beats_baseline"]
+    assert res["final_model"] in ("logreg", "lgbm")
+    assert res["selection"]["comparison"][res["final_model"]]["beats_baseline"]
     for part in ("valid", "test"):
         assert set(res[part]) == {"baseline", "logreg", "lgbm"}
         assert res[part]["baseline"]["overall"]["n"] == sum(r.status == "matched" for p in ps
@@ -434,12 +603,17 @@ def _same(a, b):
     return repr(a) == repr(b)
 
 
+def _no_timing(rows):
+    return [{k: v for k, v in r.items() if not k.endswith("_s")} for r in rows]
+
+
 def test_test_labels_never_influence_any_selection(tmp_path):
     """Đổi toàn bộ nhãn Test không được thay đổi chính sách chọn, mô hình cuối hay kết quả Valid."""
     _, a = _run(tmp_path / "a")
     _, b = _run(tmp_path / "b", shuffle_test_labels=True)
     assert a["chosen_policy"] == b["chosen_policy"] and a["final_model"] == b["final_model"]
-    assert _same(a["ablation"], b["ablation"]) and _same(a["valid"], b["valid"])
+    assert _same(_no_timing(a["ablation"]), _no_timing(b["ablation"])) and _same(a["valid"], b["valid"])
+    assert _same(a["selection"], b["selection"])
     assert not _same(a["test"], b["test"])                              # chỉ riêng kết quả Test là khác
 
 
@@ -449,19 +623,27 @@ def test_pipeline_is_deterministic(tmp_path):
     assert _same(a["valid"], b["valid"]) and _same(a["test"], b["test"]) and a["chosen_policy"] == b["chosen_policy"]
 
 
-def test_lambdarank_and_lopo_run(tmp_path):
-    _, res = _run(tmp_path, models=("lgbm_rank",), lopo=True)
-    assert all(not math.isnan(r["lopo_manual"]) for r in res["ablation"] if r["fitted"])
-    assert res["chosen_policy"].keys() == {"lgbm_rank"}
+def test_lambdarank_with_cv_run(tmp_path):
+    _, res = _run(tmp_path, models=("lgbm_rank",), cv_folds=3)
+    assert all(not math.isnan(r["sel_cv_mrr"]) for r in res["ablation"] if r["fitted"])
+    assert res["chosen_policy"].keys() == {"lgbm_rank"} and res["selection"]["n_folds"] == 3
+
+
+def test_selection_without_cv_uses_valid_only(tmp_path):
+    _, res = _run(tmp_path, cv_folds=0)
+    assert res["selection"]["n_folds"] == 0
+    assert all(math.isnan(r["sel_cv_mrr"]) for r in res["ablation"] if r["fitted"])
+    c = res["selection"]["comparison"][res["final_model"]]
+    assert c["beats_baseline"] and c["ci90_lo"] <= c["delta"] <= c["ci90_hi"]
 
 
 def test_falls_back_to_baseline_or_raises_when_nothing_beats_it(tmp_path):
     ps, _ = _papers()
     T.build_tensors(ps)
-    res = T.run_pipeline(ps, models=[], lopo=False, predictions_path=tmp_path / "p.parquet")
+    res = T.run_pipeline(ps, models=[], n_boot=50, predictions_path=tmp_path / "p.parquet")
     assert res["final_model"] == "baseline"
     with pytest.raises(RuntimeError):
-        T.run_pipeline(ps, models=[], lopo=False, require_beat=True)
+        T.run_pipeline(ps, models=[], n_boot=50, require_beat=True)
 
 
 def test_feature_tensor_cache_is_content_addressed(tmp_path):
@@ -476,4 +658,4 @@ def test_feature_tensor_cache_is_content_addressed(tmp_path):
     ps[0].entries[0] = copy.copy(ps[0].entries[0])
     ps[0].entries[0].title = "completely different title here"
     T.build_tensors(ps[:1], cache_dir=tmp_path)                # nội dung đổi -> không dùng cache cũ
-    assert len(list(tmp_path.glob("*.npy"))) == 4
+    assert len(list(tmp_path.glob("*.npy"))) == 4

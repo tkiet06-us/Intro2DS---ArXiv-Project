@@ -4,6 +4,7 @@ from src.m3_matching.evaluation.metrics import (
     SOURCES,
     BaselineNotBeatenError,
     K,
+    bootstrap_mrr_delta,
     compare_with_baseline,
     evaluate_ranking,
     format_results_table,
@@ -24,7 +25,7 @@ from src.m3_matching.evaluation.predictions import (
 
 __all__ = [
     "K", "PARTITIONS", "SOURCES", "PREDICTIONS_SCHEMA", "PredictionRow",
-    "BaselineNotBeatenError", "reciprocal_ranks", "mrr_at_k", "mrr", "mrr_report",
+    "BaselineNotBeatenError", "bootstrap_mrr_delta", "reciprocal_ranks", "mrr_at_k", "mrr", "mrr_report",
     "evaluate_ranking", "compare_with_baseline", "format_results_table",
     "predictions_table", "validate_predictions", "write_predictions", "read_predictions",
     "is_valid_arxiv_id",
