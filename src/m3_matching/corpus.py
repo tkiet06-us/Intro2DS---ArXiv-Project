@@ -23,7 +23,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.common.ids import from_folder_name
-from src.m2_parsing import bibtex_extractor, dedup, latex_parser
+from src.m2_parsing import bibtex as bibtex_extractor
+from src.m2_parsing import dedup
+from src.m2_parsing import tex as latex_parser
 from src.schemas import Bibtex, Reference
 
 logger = logging.getLogger(__name__)

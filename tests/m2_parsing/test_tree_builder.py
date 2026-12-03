@@ -1,7 +1,8 @@
-"""Unit tests cho src/m2_parsing/tree_builder.py."""
+"""Unit tests cho src/m2_parsing/tree/."""
 
-from src.m2_parsing.tree_builder import _normalize_display_math, parse_version_dir, to_nested
-from src.m2_parsing.tree_builder import build_tree as _parse_tree
+from src.m2_parsing.tree.blocks import _normalize_display_math
+from src.m2_parsing.tree.builder import build_tree as _parse_tree
+from src.m2_parsing.tree.builder import parse_version_dir, to_nested
 from src.schemas import Kind
 
 

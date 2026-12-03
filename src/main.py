@@ -293,7 +293,7 @@ def _run_m2(args: argparse.Namespace, name: str, limit: int | None) -> int:
     from src.m2_parsing import run_m2
 
     stage_args = run_m2.build_parser().parse_args(_m2_argv(args, name, limit))
-    problem = run_m2._validate(stage_args)
+    problem = run_m2.validate_args(stage_args)
     if problem:
         logger.error("LOI M2: %s", problem)
         return EXIT_BAD_INPUT

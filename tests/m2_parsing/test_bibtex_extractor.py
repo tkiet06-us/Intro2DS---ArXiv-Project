@@ -1,12 +1,10 @@
-"""Unit tests cho ``src.m2_parsing.bibtex_extractor`` (dùng tests/mock_data)."""
+"""Unit tests cho ``src.m2_parsing.bibtex`` (dùng tests/mock_data)."""
 
 from pathlib import Path
 
 import pytest
 
-from src.m2_parsing.bibtex_extractor import (
-    _is_valid_title,
-    _latex_to_text,
+from src.m2_parsing.bibtex import (
     convert_bbl_to_bib,
     extract_bibitems,
     extract_bibtex,
@@ -15,7 +13,9 @@ from src.m2_parsing.bibtex_extractor import (
     parse_bib_file,
     write_bibtex,
 )
-from src.m2_parsing.latex_parser import resolve_paper
+from src.m2_parsing.bibtex.fields import is_valid_title as _is_valid_title
+from src.m2_parsing.bibtex.text import latex_to_text as _latex_to_text
+from src.m2_parsing.tex.resolver import resolve_paper
 
 MOCK_DATA = Path(__file__).resolve().parents[1] / "mock_data"
 
@@ -720,6 +720,20 @@ _BBL = (
     "\\bibitem{k1} A. Smith, Title, J. Tests, 2022.\n"
     "\\end{thebibliography}\n"
 )
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [("refs.BiB", "@misc{k1, title={Title}}"), ("main.BBL", _BBL), ("refs.TeX", _BBL)],
+)
+def test_extract_bibtex_discovers_mixed_case_extensions(tmp_path, name, content):
+    nested = tmp_path / "source"
+    nested.mkdir()
+    (nested / name).write_text(content, encoding="utf-8")
+
+    entries = extract_bibtex("", tmp_path)
+
+    assert [entry["citation_key"] for entry in entries] == ["k1"]
 
 
 def test_convert_bbl_does_not_overwrite_existing_refs_bib(tmp_path):
