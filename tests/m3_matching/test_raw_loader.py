@@ -189,3 +189,69 @@ def test_load_papers_from_dirs_matches_repo_layout(tmp_path):
     bib_df, ref_df = load_raw_tables(raw_dir, ["2506.00788"], processed_dir=proc_dir, require_metadata=True)
     plain = load_papers(bib_df, ref_df, {"2506.00788": split["2506.00788"]}, label_files)
     assert plain[0].contexts is None
+
+
+def test_paper_dates_from_table_matches_metadata_json(tmp_path):
+    import pandas as pd
+
+    from src.m3_matching.data.raw_loader import load_paper_dates, paper_dates_from_table
+
+    meta = {"arxiv_id": "2506.00788", "submission_date": "2025-06-02", "revised_dates": ["2025-06-15"]}
+    _write_json(tmp_path / "2506-00788" / "metadata.json", meta)
+    table = pd.DataFrame([meta, {"arxiv_id": "2401.00001", "submission_date": None, "revised_dates": None}])
+
+    assert paper_dates_from_table(table, ["2506.00788"]) == load_paper_dates(tmp_path, ["2506.00788"])
+    _, default = paper_dates_from_table(table)
+    assert default["2401.00001"] is None
+
+
+def _one_paper_dir(root):
+    """Một bài theo cấu trúc cũ: cả 4 file trong cùng thư mục ``<id>/``."""
+    folder = root / "2506-00788"
+    _write_json(folder / "metadata.json", {"arxiv_id": "2506.00788", "submission_date": "2025-06-02",
+                                           "revised_dates": []})
+    _write_json(folder / "hierarchy.json", {
+        "elements": {"2506-00788#h1": "Intro",
+                     "2506-00788#s1": r"Vaswani proposed attention \cite{vaswani2017attention}."},
+        "hierarchy": {"1": {"2506-00788#s1": "2506-00788#h1"}},
+    })
+
+
+def test_run_m3_load_contexts_raw_layout_with_processed_dir_holding_parquet(tmp_path):
+    from src.m3_matching.pipeline.run_m3 import load_contexts
+
+    papers_dir = tmp_path / "processed" / "m3_matching"
+    _one_paper_dir(papers_dir)
+    # --processed-dir mặc định (data/processed) không có thư mục bài -> đọc hierarchy.json trong --raw-dir.
+    sources, dates = load_contexts(["2506.00788"], "raw", tmp_path / "processed", papers_dir)
+
+    assert dates == {"2506.00788": "2025-06-02"}
+    assert any("vaswani2017attention" in s.content for s in sources["2506.00788"])
+
+
+def test_run_m3_load_contexts_parquet(tmp_path):
+    import pandas as pd
+
+    from src.m3_matching.pipeline.run_m3 import load_contexts
+
+    aid = "2506.00788"
+    pd.DataFrame([{"arxiv_id": aid, "title": "T", "authors": [], "submission_date": "2025-06-02",
+                   "revised_dates": [], "venue": None}]).to_parquet(tmp_path / "papers.parquet")
+    pd.DataFrame([
+        {"element_id": "2506-00788#h1", "arxiv_id": aid, "kind": "heading", "content": "Intro"},
+        {"element_id": "2506-00788#s1", "arxiv_id": aid, "kind": "sentence",
+         "content": r"Vaswani proposed attention \cite{vaswani2017attention}."},
+    ]).to_parquet(tmp_path / "elements.parquet")
+    pd.DataFrame([{"arxiv_id": aid, "version": 1, "element_id": "2506-00788#s1",
+                   "parent_id": "2506-00788#h1"}]).to_parquet(tmp_path / "hierarchy.parquet")
+
+    sources, dates = load_contexts([aid], "parquet", tmp_path, None)
+
+    assert dates == {aid: "2025-06-02"}
+    assert any("vaswani2017attention" in s.content for s in sources[aid])
+
+
+def test_run_m3_load_contexts_parquet_without_m2_tables_gives_none(tmp_path):
+    from src.m3_matching.pipeline.run_m3 import load_contexts
+
+    assert load_contexts(["2506.00788"], "parquet", tmp_path, None) == (None, None)

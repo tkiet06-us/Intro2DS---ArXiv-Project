@@ -278,7 +278,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--workers", type=int, default=1, help="số tiến trình dựng đặc trưng")
     ap.add_argument("--members", type=int, default=5, help="số thành viên (Valid/Test: mỗi tập "
                     "có đúng ngần ấy bài manual và auto)")
-    ap.add_argument("--models", nargs="*", default=None, help="logreg lgbm lgbm_rank")
+    ap.add_argument("--models", nargs="*", default=None, help="logreg cond_logit pairwise_lr rf lgbm lgbm_rank fusion")
     ap.add_argument("--auto-share", "--w-auto", dest="auto_share", nargs="*", type=float,
                     default=list(DEFAULT_AUTO_SHARE),
                     help="ρ của chính sách B: tổng trọng số auto / tổng trọng số manual (C, D luôn = 1)")

@@ -1,6 +1,6 @@
 """Chọn chính sách và mô hình M3 ít bị nhiễu (chống winner's curse khi Valid-manual chỉ ~5 bài).
 
-Điểm chọn = MRR trên mọi entry của (Train-manual giữ lại trong GroupKFold theo bài) ∪ (Valid-manual);
+Điểm chọn = MRR trên mọi entry của (Train-manual giữ lại trong GroupKFold theo bài) ∪ (toàn bộ Valid: manual + auto);
 so cấu hình bằng bootstrap theo bài, quy tắc 1-SE chọn cấu hình đơn giản nhất. Không dùng Test.
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ log = logging.getLogger("m3.train")
 DEFAULT_CV_FOLDS = 5
 DEFAULT_N_BOOT = 2000
 #: Thứ tự độ phức tạp của mô hình (đơn giản trước) cho quy tắc 1-SE.
-MODEL_ORDER: tuple[str, ...] = ("logreg", "lgbm", "lgbm_rank")
+MODEL_ORDER: tuple[str, ...] = ("logreg", "cond_logit", "pairwise_lr", "rf", "lgbm", "lgbm_rank", "fusion")
 
 
 def fit_policy(spec: ModelSpec, papers: Sequence[Paper], policy: TrainPolicy) -> MatchingModel | None:
@@ -93,13 +93,13 @@ class Evidence:
 
 
 class SelectionPool:
-    """Tập entry dùng để chọn: các fold CV trên Train-manual + Valid thuộc nhóm ``primary``."""
+    """Tập entry dùng để chọn: các fold CV trên Train-manual + toàn bộ Valid (manual và auto)."""
 
     def __init__(self, papers: Sequence[Paper], primary: str, cv_folds: int, seed: int) -> None:
         self.primary = primary
         self.train = [p for p in papers if p.partition == "train"]
         self.folds = manual_folds(self.train, cv_folds, seed) if primary == MANUAL else []
-        self.valid = [p for p in papers if p.partition == "valid" and p.source == primary]
+        self.valid = [p for p in papers if p.partition == "valid"]
         self._cache: dict[tuple[int, bool], EvalSet] = {}
 
     def eval_set(self, i: int, filled: bool) -> EvalSet:

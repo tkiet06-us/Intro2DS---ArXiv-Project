@@ -27,11 +27,6 @@ def _features_fingerprint() -> str:
     return hashlib.sha1(b"".join(f.read_bytes() for f in feat.SOURCE_FILES)).hexdigest()[:12]
 
 
-def _contexts_of(paper: Paper) -> list[feat.EntryContext | None] | None:
-    """Ngữ cảnh trích dẫn song song ``paper.entries`` (``Paper.contexts``); None nếu chưa nạp từ cây M2."""
-    return getattr(paper, "contexts", None)
-
-
 def _tensor_job(job: tuple[str, list[Bibtex], list[Reference], list[str | None] | None, list | None]):
     aid, entries, cands, raws, contexts = job
     return aid, feat.build_feature_matrix(entries, cands, raws, fill_missing=False, contexts=contexts)
@@ -50,7 +45,7 @@ def build_tensors(
         cache.mkdir(parents=True, exist_ok=True)
 
     def key_of(p: Paper) -> str:
-        blob = repr((fp, feat.FEATURE_NAMES, p.entries, p.candidates, p.raw_texts, _contexts_of(p))).encode()
+        blob = repr((fp, feat.FEATURE_NAMES, p.entries, p.candidates, p.raw_texts, p.contexts)).encode()
         return hashlib.sha1(blob).hexdigest()
 
     todo: list[Paper] = []
@@ -60,7 +55,7 @@ def build_tensors(
             p.tensor = np.load(f)
         else:
             todo.append(p)
-    jobs = [(p.arxiv_id, p.entries, p.candidates, p.raw_texts, _contexts_of(p)) for p in todo]
+    jobs = [(p.arxiv_id, p.entries, p.candidates, p.raw_texts, p.contexts) for p in todo]
     by_id = {p.arxiv_id: p for p in todo}
     if workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=workers) as pool:

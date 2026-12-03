@@ -369,7 +369,7 @@ def test_policy_C_weights_auto_total_equal_to_manual_matched_only(papers):
     assert b.n_queries == b03.n_queries and np.array_equal(b.X, b03.X, equal_nan=True)  # khác B chỉ ở trọng số
 
 
-def test_policy_D_masks_all_title_and_composite_features_for_title_rule_rows(papers):
+def test_policy_D_masks_all_title_features_for_title_rule_rows(papers):
     from src.m3_matching.modeling.policies import is_title_rule
     d = T.policy_grid()[-1]
     assert d.label == "D" and d.mask_title_rules and d.auto_share == 1.0
@@ -378,8 +378,7 @@ def test_policy_D_masks_all_title_and_composite_features_for_title_rule_rows(pap
     assert b.n_queries == c.n_queries and np.array_equal(b.sample_weight, c.sample_weight)
     rule_of = {(p.arxiv_id, r.citation_key): r.rule for p in papers if p.source == "auto" for r in p.label_records}
     masked = [F.FEATURE_NAMES.index(n) for n in F.columns_to_mask(list(T.TITLE_FEATURES))]
-    assert {F.FEATURE_NAMES[j] for j in masked} >= {"composite_rank_in_pool", "composite_margin",
-                                                    "composite_col_rank_in_paper"}
+    assert {F.FEATURE_NAMES[j] for j in masked} == set(T.TITLE_FEATURES)
     kept = [j for j in range(len(F.FEATURE_NAMES)) if j not in masked]
     n_title = 0
     for q, o, g in zip(b.query_ids, b.offsets, b.groups):
@@ -696,3 +695,34 @@ def test_feature_tensor_cache_is_content_addressed(tmp_path):
     ps[0].entries[0].title = "completely different title here"
     T.build_tensors(ps[:1], cache_dir=tmp_path)                # nội dung đổi -> không dùng cache cũ
     assert len(list(tmp_path.glob("*.npy"))) == 4
+
+
+def test_selection_pool_uses_whole_valid(papers):
+    from src.m3_matching.modeling.selection import SelectionPool
+    pool = SelectionPool(papers, "manual", cv_folds=2, seed=0)
+    valid = [p for p in papers if p.partition == "valid"]
+    assert {p.source for p in valid} == {"manual", "auto"}
+    assert {p.arxiv_id for p in pool.valid} == {p.arxiv_id for p in valid}
+
+
+@pytest.mark.parametrize("name", ["rf", "pairwise_lr", "cond_logit", "fusion"])
+@pytest.mark.parametrize("policy", ["A", "D"])
+def test_new_models_fit_rank_and_beat_chance(papers, name, policy):
+    spec = T.make_specs(0, 20, [name])[name]
+    pol = T.TrainPolicy("A") if policy == "A" else T.policy_grid()[-1]
+    model = T.fit_policy(spec, [p for p in papers if p.partition == "train"], pol)
+    assert model is not None
+    es = T.EvalCache(papers).get("valid", spec.filled)
+    ids = model.rank_ids(es.batch, 5)
+    assert len(ids) == len(es.truth)
+    rr = E.reciprocal_ranks([list(r) for r in ids], es.truth, 5)
+    assert rr.mean() > 0.5                     # dữ liệu tổng hợp dễ: phải vượt xa ngẫu nhiên
+    if name != "fusion":
+        imp = model.feature_importance()
+        assert imp is not None and set(imp) == set(F.FEATURE_NAMES)
+
+
+def test_model_order_covers_every_trainable_model():
+    from src.m3_matching.modeling.selection import MODEL_ORDER
+    specs = T.make_specs(0, 20)
+    assert set(MODEL_ORDER) == {n for n, s in specs.items() if s.trainable}

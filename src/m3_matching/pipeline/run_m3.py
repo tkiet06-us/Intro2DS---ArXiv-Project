@@ -1,6 +1,7 @@
-"""Chạy trọn Milestone 3 bằng một lệnh: bảng ``bibtex`` + ``references`` + file nhãn -> predictions và thống kê.
+"""Chạy trọn pipeline M3 bằng một lệnh: file nhãn + bảng ``bibtex``/``references`` -> predictions và thống kê.
 
-Chạy: ``python -m src.m3_matching.pipeline.run_m3 --help``. Các hàm từng bước được notebook gọi lại.
+Chạy: ``python -m src.m3_matching.pipeline.run_m3 --help``. Hàm từng bước nằm ở ``inputs``, ``stages``,
+``run_stats`` và được tái xuất ở đây cho notebook.
 """
 from __future__ import annotations
 
@@ -19,23 +20,23 @@ import numpy as np
 import pandas as pd
 
 from src.m3_matching.data.labels import AUTO, MANUAL, MATCHED, load_label_files
-from src.m3_matching.data.papers import Paper, load_papers, read_table
-from src.m3_matching.evaluation import K, write_predictions
+from src.m3_matching.data.papers import load_papers
+from src.m3_matching.evaluation import K
 from src.m3_matching.labeling import split as SP
-from src.m3_matching.modeling.batches import EvalCache, build_tensors, evaluate_with_stress
-from src.m3_matching.modeling.matching_model import MatchingModel
-from src.m3_matching.modeling.models import DEFAULT_TREES, NAIVE_NAME, ModelSpec, make_specs
-from src.m3_matching.modeling.policies import DEFAULT_AUTO_SHARE, TrainPolicy, policy_grid
+from src.m3_matching.modeling.models import DEFAULT_TREES, NAIVE_NAME, make_specs
+from src.m3_matching.modeling.policies import DEFAULT_AUTO_SHARE, policy_grid
 from src.m3_matching.modeling.selection import (  # noqa: F401
     DEFAULT_CV_FOLDS,
     DEFAULT_N_BOOT,
+    MODEL_ORDER,
     SelectionResult,
     primary_group,
     run_selection,
 )
-from src.m3_matching.paths import DEFAULT_PREDICTIONS_PATH, DEFAULT_PROCESSED_DIR, DEFAULT_RAW_DIR
+from src.m3_matching.paths import DEFAULT_PAPERS_DIR, DEFAULT_PREDICTIONS_PATH
 
-# Tái xuất cho notebook và mã cũ gọi qua ``run_m3`` (``R.step``, ``R.data_stats``...).
+# Tái xuất cho notebook gọi qua ``run_m3`` (``R.step``, ``R.load_tables``, ``R.run_grid``...).
+from src.m3_matching.pipeline.inputs import load_contexts, load_tables  # noqa: F401
 from src.m3_matching.pipeline.run_stats import (  # noqa: F401
     REPORT_GROUPS,
     data_stats,
@@ -55,206 +56,19 @@ from src.m3_matching.pipeline.runlog import (  # noqa: F401
     setup_logging,
     step,
 )
-from src.m3_matching.pipeline.train import predict_rows
+from src.m3_matching.pipeline.stages import (  # noqa: F401
+    _f,
+    build_features,
+    candidate_models,
+    drop_unusable_labels,
+    evaluate_models,
+    export_predictions,
+    make_run_split,
+    run_grid,
+    selection_table,
+)
 
 log = logging.getLogger("m3.run")
-
-
-def _read_any(base: Path, name: str) -> pd.DataFrame | None:
-    """``base/name.parquet`` | ``base/name/*.parquet`` (dạng shard trên HF) | ``.csv`` | ``.jsonl``."""
-    if (base / name).is_dir() and any((base / name).glob("*.parquet")):
-        return pd.read_parquet(base / name)
-    for ext in (".parquet", ".csv", ".jsonl"):
-        if (base / f"{name}{ext}").exists():
-            return read_table(base / f"{name}{ext}")
-    return None
-
-
-def load_tables(
-    arxiv_ids: Sequence[str],
-    processed_dir: str | Path | None = None,
-    raw_dir: str | Path | None = None,
-    every_s: float = 30.0,
-) -> tuple[pd.DataFrame, pd.DataFrame, str]:
-    """Đọc bảng ``bibtex`` và ``references`` của các bài ``arxiv_ids``.
-
-    Ưu tiên Parquet trong ``processed_dir``; không có thì đọc thô từ ``raw_dir`` (``raw_loader``).
-    """
-    ids = list(arxiv_ids)
-    if processed_dir is not None:
-        base = Path(processed_dir)
-        bib, ref = _read_any(base, "bibtex"), _read_any(base, "references")
-        if bib is not None and ref is not None:
-            keep = set(ids)
-            bib = bib[bib["arxiv_id"].isin(keep)].reset_index(drop=True)
-            ref = ref[ref["arxiv_id"].isin(keep)].reset_index(drop=True)
-            log.info("Đọc Parquet từ %s", base)
-            return bib, ref, "parquet"
-        log.warning("Không thấy bibtex/references trong %s", base)
-    if raw_dir is None:
-        raise FileNotFoundError("không có bảng bibtex/references: truyền --processed-dir chứa Parquet "
-                                "hoặc --raw-dir data/raw/papers_all")
-    from src.m3_matching.data.raw_loader import load_raw_tables
-
-    proc_for_raw = processed_dir if processed_dir is not None and Path(processed_dir).is_dir() else None
-    log.info("Đọc thô refs.bib (%s) + references.json (%s)", proc_for_raw or raw_dir, raw_dir)
-    bibs, refs = [], []
-    prog = Progress(len(ids), "đọc dữ liệu thô (bài)", every_s)
-    chunk = 100
-    for i in range(0, len(ids), chunk):
-        b, r = load_raw_tables(raw_dir, ids[i:i + chunk], processed_dir=proc_for_raw, require_metadata=True)
-        bibs.append(b)
-        refs.append(r)
-        prog.tick(len(ids[i:i + chunk]))
-    bib, ref = pd.concat(bibs, ignore_index=True), pd.concat(refs, ignore_index=True)
-    if bib.empty and ref.empty:  # thư mục sai hoặc chưa có bài nào: dừng ngay, không chạy tiếp với bảng rỗng
-        raise FileNotFoundError(f"{raw_dir}: không có refs.bib/references.json của bài nào đã gán nhãn; "
-                                "kiểm tra --raw-dir hoặc --processed-dir")
-    return bib, ref, "raw"
-
-
-def make_run_split(
-    label_files: Mapping[str, Mapping[str, Any]],
-    ranges: Sequence[SP.MemberRange],
-    *,
-    seed: int = 42,
-    min_auto_matched: int = 5,
-    allow_missing_manual: bool = False,
-) -> tuple[dict[str, dict[str, str]], list[str]]:
-    """Split theo bài: manual/auto từ ``label_source``, thành viên từ dải ID trong config."""
-    files = {aid: {"label_source": f["label_source"],
-                   "n_matched": sum(r.status == MATCHED for r in f["records"])}
-             for aid, f in label_files.items()}
-    return SP.make_split(files, ranges=ranges, seed=seed, min_auto_matched=min_auto_matched,
-                         allow_missing=allow_missing_manual)
-
-
-def drop_unusable_labels(papers: Sequence[Paper]) -> pd.DataFrame:
-    """Loại tại chỗ nhãn có ``citation_key`` không có trong bảng bibtex hoặc đáp án ngoài pool references.
-
-    Entry vẫn còn trong ``predictions`` (nếu có trong bảng bibtex), chỉ là không có đáp án.
-    """
-    rows = []
-    for p in papers:
-        keys, pool = set(p.keys), set(p.candidate_ids)
-        kept = []
-        for r in p.label_records:
-            if r.citation_key not in keys:
-                reason = "citation_key không có trong bảng bibtex"
-            elif r.groundtruth is not None and r.groundtruth not in pool:
-                reason = "groundtruth ngoài pool references"
-            else:
-                kept.append(r)
-                continue
-            rows.append(dict(arxiv_id=p.arxiv_id, citation_key=r.citation_key, label_status=r.status,
-                             groundtruth=r.groundtruth, reason=reason))
-        p.label_records = kept
-    return pd.DataFrame(rows, columns=["arxiv_id", "citation_key", "label_status", "groundtruth", "reason"])
-
-
-def build_features(papers: Sequence[Paper], *, workers: int = 1, cache_dir: str | Path | None = None,
-                   every_s: float = 30.0, chunk: int = 100) -> int:
-    """Dựng tensor (m, n, 11) cho mọi bài theo từng lô, log tiến độ; trả về tổng số cặp."""
-    prog = Progress(len(papers), "dựng tensor đặc trưng (bài)", every_s)
-    n_pairs = 0
-    for i in range(0, len(papers), chunk):
-        part = list(papers[i:i + chunk])
-        build_tensors(part, workers=workers, cache_dir=cache_dir)
-        n_pairs += sum(p.tensor.shape[0] * p.tensor.shape[1] for p in part)
-        prog.tick(len(part), f"{n_pairs:,} cặp")
-    return n_pairs
-
-
-def run_grid(
-    specs: Mapping[str, ModelSpec],
-    papers: Sequence[Paper],
-    policies: Sequence[TrainPolicy],
-    *,
-    cv_folds: int = DEFAULT_CV_FOLDS,
-    n_boot: int = DEFAULT_N_BOOT,
-    seed: int = 42,
-    every_s: float = 30.0,
-) -> tuple[pd.DataFrame, SelectionResult]:
-    """Fit mọi (mô hình, chính sách) trên Train, chấm trên tập chọn (CV Train-manual + Valid) và chọn.
-
-    Trả bảng lưới (kèm MRR từng nhóm trên Valid để xem) và :class:`SelectionResult`; không đụng Test.
-    """
-    cache = EvalCache(papers)
-    trainable = [s for s in specs.values() if s.trainable]
-    prog = Progress(len(trainable) * len(policies), "lưới mô hình x chính sách (lần fit + CV)", every_s)
-
-    def on_config(row: dict[str, Any]) -> None:
-        log.info("  fit %-9s %-9s %s | fit %.1fs, CV %.1fs | MRR chọn=%s (CV=%s, Valid=%s, %s entry/%s bài)",
-                 row["model"], row["policy"], "OK " if row["fitted"] else "BỎ", row["fit_s"], row.get("cv_s", 0.0),
-                 _f(row.get("sel_mrr")), _f(row.get("sel_cv_mrr")), _f(row.get("sel_valid_mrr")),
-                 row.get("sel_n_entries", "-"), row.get("sel_n_papers", "-"))
-        prog.tick()
-
-    sel = run_selection(specs, papers, policies, cv_folds=cv_folds, n_boot=n_boot, seed=seed, on_config=on_config)
-    rows = []
-    for row in sel.grid:
-        r = dict(row)
-        model = sel.fitted.get((row["model"], row["policy"]))
-        if model is not None:
-            r.update(group_metrics(evaluate_with_stress(model, specs[row["model"]].filled, cache, "valid"), "valid"))
-        rows.append(r)
-    return pd.DataFrame(rows), sel
-
-
-def _f(x: Any) -> str:
-    return "N/A" if x is None or (isinstance(x, float) and math.isnan(x)) else f"{x:.4f}"
-
-
-def selection_table(sel: SelectionResult) -> pd.DataFrame:
-    """Một dòng mỗi mô hình ML: chính sách được chọn, so với baseline trên tập chọn, mô hình cuối."""
-    rows = [dict(model=n, primary=sel.primary, n_folds=sel.n_folds, **c, final=n == sel.final)
-            for n, c in sel.comparison.items()]
-    cols = ["model", "policy", "primary", "n_folds", "sel_mrr", "baseline_sel_mrr", "delta", "ci90_lo", "ci90_hi",
-            "p_delta_le_0", "beats_baseline", "significant", "within_1se_of_best", "final"]
-    return pd.DataFrame(rows, columns=cols)
-
-
-def candidate_models(
-    specs: Mapping[str, ModelSpec], sel: SelectionResult,
-) -> dict[str, tuple[MatchingModel, ModelSpec, str]]:
-    """Naive baseline + mỗi mô hình ML với chính sách đã chọn: ``{tên: (mô hình, spec, nhãn chính sách)}``."""
-    models: dict[str, tuple[MatchingModel, ModelSpec, str]] = {
-        NAIVE_NAME: (specs[NAIVE_NAME].factory(), specs[NAIVE_NAME], "-")}
-    for name, label in sel.chosen.items():
-        models[name] = (sel.fitted[(name, label)], specs[name], label)
-    return models
-
-
-def evaluate_models(
-    models: Mapping[str, tuple[MatchingModel, ModelSpec, str]],
-    papers: Sequence[Paper],
-) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, dict[str, Any]]]:
-    """Đo Valid và Test (theo ``REPORT_GROUPS``) cho từng mô hình ``{tên: (mô hình, spec, nhãn chính sách)}``."""
-    cache = EvalCache(papers)
-    rows, pubs = [], []
-    reports: dict[str, dict[str, Any]] = {"valid": {}, "test": {}}
-    for name, (model, spec, label) in models.items():
-        for part in ("valid", "test"):
-            rep = evaluate_with_stress(model, spec.filled, cache, part)
-            reports[part][name] = rep
-            for g in REPORT_GROUPS:
-                r = rep.get(g, {})
-                rows.append(dict(model=name, policy=label, partition=part, group=g, mrr=r.get("mrr"),
-                                 n=r.get("n"), n_no_answer=r.get("n_no_answer"),
-                                 hit1=r.get("hit@1"), **{f"hit{K}": r.get(f"hit@{K}")}))
-            for pid, r in rep.get("by_publication", {}).items():
-                pubs.append(dict(model=name, partition=part, arxiv_id=pid, source=r.get("source"),
-                                 mrr=r.get("mrr"), n=r.get("n"), hit1=r.get("hit@1")))
-    return pd.DataFrame(rows), pd.DataFrame(pubs), reports
-
-
-def export_predictions(model: MatchingModel, spec: ModelSpec, papers: Sequence[Paper],
-                       path: str | Path) -> pd.DataFrame:
-    """Dự đoán top-5 cho MỌI entry của mọi bài, kiểm tra schema, ghi Parquet; trả về DataFrame."""
-    rows = predict_rows(model, spec.filled, papers)
-    table = write_predictions(path, rows, {p.arxiv_id: p.candidate_ids for p in papers},
-                              {p.arxiv_id: p.partition for p in papers})
-    return table.to_pandas()
 
 
 def _save(df: pd.DataFrame, path: Path) -> None:
@@ -285,11 +99,12 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m src.m3_matching.pipeline.run_m3",
         description="Milestone 3: bảng bibtex + references + file nhãn -> predictions.parquet và thống kê.")
     io = ap.add_argument_group("đầu vào / đầu ra")
-    io.add_argument("--processed-dir", default=DEFAULT_PROCESSED_DIR.as_posix(),
-                    help="thư mục chứa <id>/{hierarchy.json, refs.bib} hoặc bibtex.parquet/references.parquet "
-                         "(mặc định: %(default)s)")
-    io.add_argument("--raw-dir", default=DEFAULT_RAW_DIR.as_posix(),
-                    help="thư mục bài thô (mặc định: %(default)s): đọc metadata.json + references.json")
+    io.add_argument("--processed-dir", default="data/processed",
+                    help="thư mục chứa bibtex/references (+ papers/elements/hierarchy) dạng Parquet "
+                         "(hoặc bibtex/, references/ dạng shard)")
+    io.add_argument("--raw-dir", default=DEFAULT_PAPERS_DIR.as_posix(),
+                    help="thư mục bài (mặc định: %(default)s): đọc refs.bib + references.json + metadata.json + "
+                         "hierarchy.json khi chưa có Parquet")
     io.add_argument("--labels", default="data/labels", help="thư mục file nhãn <id>.json")
     io.add_argument("--config", default="configs/config.yaml", help="file chứa m3_labeling.members")
     io.add_argument("--assignment", default=None, help="(tùy chọn) assignment.csv, chỉ để kiểm tra bài gán tay")
@@ -297,8 +112,8 @@ def build_parser() -> argparse.ArgumentParser:
     io.add_argument("--predictions", default=None,
                     help=f"(tùy chọn) đường dẫn ghi thêm predictions.parquet (vd {DEFAULT_PREDICTIONS_PATH.as_posix()})")
     ml = ap.add_argument_group("mô hình")
-    ml.add_argument("--models", nargs="+", default=["logreg", "lgbm", "lgbm_rank"],
-                    help="trong số: logreg lgbm lgbm_rank (baseline luôn chạy)")
+    ml.add_argument("--models", nargs="+", default=list(MODEL_ORDER),
+                    help="trong số: " + " ".join(MODEL_ORDER) + " (baseline luôn chạy; mặc định: tất cả)")
     ml.add_argument("--auto-share", "--w-auto", dest="auto_share", nargs="+", type=float,
                     default=list(DEFAULT_AUTO_SHARE),
                     help="ρ của chính sách B: tổng trọng số auto / tổng trọng số manual (C, D luôn = 1.0)")
@@ -363,14 +178,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         log.info("Số bài:\n%s", summary.to_string(index=False))
 
     with step("3. Ghép bài và kiểm tra nhãn"):
-        cite_sources = default_dates = None
-        if data_source == "raw":
-            from src.m3_matching.data.raw_loader import load_cite_sources_from_dirs
-
-            proc_for_raw = args.processed_dir if Path(args.processed_dir).is_dir() else None
-            cite_sources, default_dates = load_cite_sources_from_dirs(
-                args.raw_dir, proc_for_raw, sorted(split)
-            )
+        cite_sources, default_dates = load_contexts(sorted(split), data_source, args.processed_dir, args.raw_dir)
         papers = load_papers(
             bib, ref, split, label_files, cite_sources=cite_sources, default_dates=default_dates
         )
@@ -413,8 +221,8 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
     with step("7. Chọn chính sách và mô hình (1-SE, bootstrap theo bài; không dùng Test)"):
         primary = sel.primary
         if primary == AUTO:
-            log.warning("Valid không có bài manual: chọn mô hình theo Valid-auto (không CV)")
-        log.info("Tập chọn: %d fold CV trên Train-manual + Valid-%s; baseline MRR chọn = %s", sel.n_folds, primary,
+            log.warning("Valid không có bài manual: không CV, chọn mô hình theo Valid (chỉ có auto)")
+        log.info("Tập chọn: %d fold CV trên Train-manual + toàn bộ Valid; baseline MRR chọn = %s", sel.n_folds,
                  _f(sel.baseline_evidence.mrr if sel.baseline_evidence else float("nan")))
         models = candidate_models(specs, sel)
         results, per_pub, reports = evaluate_models(models, papers)

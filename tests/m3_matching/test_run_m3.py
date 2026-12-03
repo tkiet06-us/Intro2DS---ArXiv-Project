@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import synth as S  # noqa: E402
 
 from src.m3_matching import evaluation as E  # noqa: E402
+from src.m3_matching.modeling import features as F  # noqa: E402
 from src.m3_matching.labeling import split as SP  # noqa: E402
 from src.m3_matching.pipeline import run_m3 as R  # noqa: E402
 
@@ -89,7 +90,7 @@ def test_full_run_writes_every_output(tmp_path):
     assert c["tong_trong_so_auto"] == pytest.approx(c["tong_trong_so_manual"], rel=1e-3)
     assert pstats.set_index("policy").loc["D", "nhom_che_tieu_de"] >= 0
     fs = pd.read_csv(out / "feature_stats.csv")
-    assert len(fs) == 17 and (fs.set_index("feature").loc["title_lev_sim", "chenh_lech"] > 0)
+    assert len(fs) == len(F.FEATURE_NAMES) and (fs.set_index("feature").loc["title_lev_sim", "chenh_lech"] > 0)
     log = (out / "run.log").read_text(encoding="utf-8")
     assert "BƯỚC: 6." in log and "HOÀN TẤT" in log and "lưới mô hình x chính sách" in log
 

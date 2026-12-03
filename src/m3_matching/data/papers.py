@@ -113,6 +113,55 @@ def read_table(path: str | Path):
     raise ValueError(f"không đọc được định dạng {path.suffix}")
 
 
+def _dedup_entries(bib: Any, raw_text_column: str) -> tuple[list[Bibtex], list[str | None]]:
+    """Entry theo ``citation_key`` (giữ dòng đầu) và chuỗi thô song song."""
+    entries: list[Bibtex] = []
+    raws: list[str | None] = []
+    if bib is None:
+        return entries, raws
+    seen: set[str] = set()
+    for row in bib.to_dict("records"):
+        if row["citation_key"] in seen:
+            continue
+        seen.add(row["citation_key"])
+        entries.append(_make(Bibtex, row, ["authors"]))
+        raws.append(_none(row.get(raw_text_column)))
+    return entries, raws
+
+
+def _dedup_candidates(ref: Any) -> list[Reference]:
+    """Pool theo ``ref_arxiv_id`` (ưu tiên dòng có tiêu đề), sắp tăng dần để tie-break xác định."""
+    if ref is None:
+        return []
+    best: dict[str, Reference] = {}
+    for row in ref.to_dict("records"):
+        r = _make(Reference, row, ["ref_authors"])
+        rid = str(r.ref_arxiv_id).strip()
+        old = best.get(rid)
+        if old is None or (not old.ref_title and r.ref_title):
+            best[rid] = r
+    return [best[k] for k in sorted(best)]
+
+
+def _paper_contexts(
+    aid: str,
+    entries: Sequence[Bibtex],
+    contexts: Mapping[str, Sequence[EntryContext | None]] | None,
+    cite_sources: Mapping[str, Sequence[CiteSource]] | None,
+    default_dates: Mapping[str, str | None] | None,
+) -> list[EntryContext | None] | None:
+    """Ngữ cảnh song song với ``entries``: lấy sẵn từ ``contexts`` hoặc dựng từ ``cite_sources``."""
+    if contexts is not None and aid in contexts:
+        return list(contexts[aid])
+    if cite_sources is None and default_dates is None:
+        return None
+    return build_entry_contexts(
+        [e.citation_key for e in entries],
+        cite_sources.get(aid, ()) if cite_sources is not None else (),
+        default_date=default_dates.get(aid) if default_dates is not None else None,
+    )
+
+
 def load_papers(
     bibtex_df: Any,
     references_df: Any,
@@ -126,59 +175,34 @@ def load_papers(
 ) -> list[Paper]:
     """Gộp bảng ``bibtex`` và ``references`` theo bài, chỉ giữ các bài có trong ``split``.
 
-    Khử trùng: entry theo ``citation_key`` (giữ dòng đầu); reference theo ``ref_arxiv_id`` (ưu
-    tiên dòng có tiêu đề). Pool sắp tăng dần theo ``ref_arxiv_id`` để tie-break xác định.
-    Nếu truyền ``contexts`` hoặc ``cite_sources`` / ``default_dates``, gắn ``Paper.contexts``
-    song song với ``entries``.
+    Có ``contexts`` hoặc ``cite_sources``/``default_dates`` thì gắn thêm ``Paper.contexts``.
     """
-    bib_by = {k: g for k, g in bibtex_df.groupby("arxiv_id")}
-    ref_by = {k: g for k, g in references_df.groupby("arxiv_id")}
+    bib_by = dict(iter(bibtex_df.groupby("arxiv_id")))
+    ref_by = dict(iter(references_df.groupby("arxiv_id")))
     papers: list[Paper] = []
     for aid in sorted(split):
-        bib = bib_by.get(aid)
-        ref = ref_by.get(aid)
-        entries: list[Bibtex] = []
-        raws: list[str | None] = []
-        if bib is not None:
-            seen: set[str] = set()
-            for row in bib.to_dict("records"):
-                key = row["citation_key"]
-                if key in seen:
-                    continue
-                seen.add(key)
-                entries.append(_make(Bibtex, row, ["authors"]))
-                raws.append(_none(row.get(raw_text_column)))
-        cands: list[Reference] = []
-        if ref is not None:
-            best: dict[str, Reference] = {}
-            for row in ref.to_dict("records"):
-                r = _make(Reference, row, ["ref_authors"])
-                rid = str(r.ref_arxiv_id).strip()
-                old = best.get(rid)
-                if old is None or (not old.ref_title and r.ref_title):
-                    best[rid] = r
-            cands = [best[k] for k in sorted(best)]
-        paper_contexts: list[EntryContext | None] | None = None
-        if contexts is not None and aid in contexts:
-            paper_contexts = list(contexts[aid])
-        elif cite_sources is not None or default_dates is not None:
-            sources = cite_sources.get(aid, ()) if cite_sources is not None else ()
-            default_date = default_dates.get(aid) if default_dates is not None else None
-            paper_contexts = build_entry_contexts(
-                [e.citation_key for e in entries],
-                sources,
-                default_date=default_date,
-            )
+        entries, raws = _dedup_entries(bib_by.get(aid), raw_text_column)
         lf = label_files.get(aid, {})
         papers.append(Paper(
             arxiv_id=aid, partition=split[aid]["partition"], source=split[aid]["label_source"],
-            entries=entries, candidates=cands, label_records=list(lf.get("records", [])),
-            file_source=lf.get("label_source"),
+            entries=entries, candidates=_dedup_candidates(ref_by.get(aid)),
+            label_records=list(lf.get("records", [])), file_source=lf.get("label_source"),
             raw_texts=raws if any(r is not None for r in raws) else None,
-            contexts=paper_contexts,
+            contexts=_paper_contexts(aid, entries, contexts, cite_sources, default_dates),
             member=split[aid].get("member"),
         ))
     return papers
+
+
+def _with_metadata(split: Mapping[str, Mapping[str, str]], raw_root: Path) -> dict[str, Mapping[str, str]]:
+    """Các bài trong ``split`` có ``metadata.json``; bài thiếu bị bỏ (có cảnh báo)."""
+    kept: dict[str, Mapping[str, str]] = {}
+    for aid in sorted(split):
+        if (raw_root / to_folder_name(aid) / "metadata.json").is_file():
+            kept[aid] = split[aid]
+        else:
+            log.warning("bài %s thiếu metadata.json trong %s: bỏ qua", aid, raw_root)
+    return kept
 
 
 def load_papers_from_dirs(
@@ -191,42 +215,21 @@ def load_papers_from_dirs(
     kinds: tuple[str, ...] = DEFAULT_CITE_KINDS,
     require_metadata: bool = True,
 ) -> list[Paper]:
-    """Đọc trực tiếp từ ``raw_dir`` (``metadata.json``, ``references.json``) và ``processed_dir`` (``refs.bib``, ``hierarchy.json``).
+    """Như :func:`load_papers` nhưng đọc thẳng file của từng bài, kèm ngữ cảnh trích dẫn.
 
-    Khi ``require_metadata=True``, các bài thiếu ``metadata.json`` trong ``raw_dir`` bị bỏ qua.
-    Bài ``empty_record`` (PDF-only, không có ``refs.bib``/``hierarchy.json``) vẫn được giữ lại.
+    ``raw_dir``: ``metadata.json``, ``references.json``; ``processed_dir``: ``refs.bib``, ``hierarchy.json``.
+    Bài không có ``refs.bib``/``hierarchy.json`` (chỉ có PDF) vẫn được giữ.
     """
-    from src.m3_matching.data.raw_loader import (
-        load_hierarchy_cite_sources,
-        load_paper_dates,
-        load_raw_tables,
-    )
+    from src.m3_matching.data.cite_sources import load_hierarchy_cite_sources
+    from src.m3_matching.data.paper_dates import load_paper_dates
+    from src.m3_matching.data.raw_loader import load_raw_tables
 
     raw_root = Path(raw_dir)
     proc_root = Path(processed_dir) if processed_dir is not None else raw_root
-    if require_metadata:
-        valid_split: dict[str, Mapping[str, str]] = {}
-        for aid in sorted(split):
-            meta_path = raw_root / to_folder_name(aid) / "metadata.json"
-            if not meta_path.is_file():
-                log.warning("bài %s thiếu metadata.json trong %s: bỏ qua", aid, raw_root)
-                continue
-            valid_split[aid] = split[aid]
-    else:
-        valid_split = dict(split)
-
+    valid_split = _with_metadata(split, raw_root) if require_metadata else dict(split)
     valid_ids = sorted(valid_split)
-    bib_df, ref_df = load_raw_tables(
-        raw_root, valid_ids, processed_dir=proc_root, require_metadata=require_metadata
-    )
+    bib_df, ref_df = load_raw_tables(raw_root, valid_ids, processed_dir=proc_root, require_metadata=require_metadata)
     version_dates, default_dates = load_paper_dates(raw_root, valid_ids)
     cite_sources = load_hierarchy_cite_sources(proc_root, version_dates, valid_ids, kinds=kinds)
-    return load_papers(
-        bib_df,
-        ref_df,
-        valid_split,
-        label_files,
-        raw_text_column=raw_text_column,
-        cite_sources=cite_sources,
-        default_dates=default_dates,
-    )
+    return load_papers(bib_df, ref_df, valid_split, label_files, raw_text_column=raw_text_column,
+                       cite_sources=cite_sources, default_dates=default_dates)
