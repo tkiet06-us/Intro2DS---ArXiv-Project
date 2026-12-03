@@ -15,10 +15,7 @@ NAIVE_NAME = "baseline"
 
 
 class LGBMRankerModel(MatchingModel):
-    """LightGBM LambdaRank: ``group`` = một entry, các cặp của entry là các ứng viên.
-
-    Chấp nhận NaN.
-    """
+    """LightGBM LambdaRank: mỗi entry là một ``group``, các cặp của entry là ứng viên; chấp nhận NaN."""
 
     def __init__(self, **params: Any) -> None:
         self.params = params
@@ -52,11 +49,9 @@ DEFAULT_TREES = 200
 
 
 def gbm_params(seed: int = 0, n_estimators: int = DEFAULT_TREES) -> dict[str, Any]:
-    """Tham số LightGBM có regularization chặt hơn (review PR #17).
+    """Tham số LightGBM với regularization chặt (dữ liệu nhiều cặp nhưng ít entry manual).
 
-    Mỗi dòng là một *cặp* (entry, ứng viên), Train có hàng trăm nghìn cặp nhưng chỉ ~650 entry
-    manual, nên cây nhỏ và lá lớn giảm khả năng học thuộc nhiễu: ``num_leaves`` 15 -> 7,
-    ``min_child_samples`` 10 -> 50, lấy mẫu dòng/cột 80% mỗi cây, 200 cây thay vì 300.
+    7 lá, ``min_child_samples=50``, lấy mẫu 80% dòng/cột mỗi cây, 200 cây.
     """
     return dict(n_estimators=n_estimators, learning_rate=0.05, num_leaves=7, min_child_samples=50,
                 subsample=0.8, subsample_freq=1, colsample_bytree=0.8, reg_lambda=1.0,

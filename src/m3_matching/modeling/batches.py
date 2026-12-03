@@ -19,12 +19,12 @@ from src.m3_matching.modeling.matching_model import MatchingModel, RankingBatch
 from src.m3_matching.modeling.policies import TrainPolicy
 from src.schemas import Bibtex, Reference
 
-# Giữ tên logger cũ của train.py để log không đổi.
+# Giữ tên logger của train.py.
 log = logging.getLogger("m3.train")
 
 
 def _features_fingerprint() -> str:
-    return hashlib.sha1(Path(feat.__file__).read_bytes()).hexdigest()[:12]
+    return hashlib.sha1(b"".join(f.read_bytes() for f in feat.SOURCE_FILES)).hexdigest()[:12]
 
 
 def _tensor_job(job: tuple[str, list[Bibtex], list[Reference], list[str | None] | None]):
@@ -35,11 +35,9 @@ def _tensor_job(job: tuple[str, list[Bibtex], list[Reference], list[str | None] 
 def build_tensors(
     papers: Sequence[Paper], workers: int = 1, cache_dir: str | Path | None = None
 ) -> None:
-    """Điền ``paper.tensor`` = ``build_feature_matrix`` trên TOÀN BỘ entry và pool của bài.
+    """Điền ``paper.tensor`` trên TOÀN BỘ entry và pool của bài (cột hạng theo cột cần mọi entry).
 
-    Hạng theo cột (``composite_col_rank_in_paper``) so entry với mọi entry khác của bài, nên phải
-    dùng cả entry chưa gán nhãn. Cache theo nội dung + mã nguồn features.py,
-    nên đổi features.py tự vô hiệu cache cũ.
+    Cache theo nội dung dữ liệu + mã nguồn features, nên sửa features tự vô hiệu cache cũ.
     """
     fp = _features_fingerprint()
     cache = Path(cache_dir) if cache_dir else None
@@ -121,11 +119,7 @@ def entry_has_arxiv_id(paper: Paper, row: int) -> bool:
 
 @dataclass
 class EvalSet:
-    """Các entry matched của một nhóm bài (tập |Q| khi tính MRR). ``truth`` luôn là một arXiv ID.
-
-    ``strata``: ``"id"`` nếu entry có ghi arXiv ID (feature ``arxiv_id_in_fields`` gần như giải
-    quyết hộ), ``"no_id"`` nếu không (phản ánh khả năng khớp mờ thật).
-    """
+    """Các entry matched của một nhóm bài (tập |Q| khi tính MRR); ``strata``: ``id`` | ``no_id``."""
 
     batch: RankingBatch | None
     truth: list[str | None]
@@ -144,7 +138,7 @@ def build_eval_set(papers: Sequence[Paper], filled: bool) -> EvalSet:
         index = {k: i for i, k in enumerate(p.keys)}
         rows, gold = [], []
         for rec in p.label_records:
-            # Chỉ nhãn matching là sample hợp lệ; no-match / unresolved không vào |Q|.
+            # no-match / unresolved không vào |Q|.
             if rec.status == MATCHED and rec.citation_key in index:
                 rows.append(index[rec.citation_key])
                 gold.append(rec.groundtruth)
@@ -181,10 +175,9 @@ def mask_eval_batch(batch: RankingBatch, features: Sequence[str]) -> RankingBatc
 def evaluate_partition(model: MatchingModel, filled: bool, cache: EvalCache,
                        partition: str, k: int = K,
                        mask_features: Sequence[str] | None = None) -> dict[str, Any]:
-    """MRR@k của ``partition``, tách theo nguồn nhãn, tầng id/no_id và theo bài.
+    """MRR@k của ``partition`` theo nguồn nhãn, tầng id/no_id và theo bài.
 
-    ``mask_features``: đặt NaN các feature này lúc đánh giá (stress test, ví dụ
-    ``["arxiv_id_in_fields"]`` để đo khả năng khớp khi không dựa vào ID ghi sẵn).
+    ``mask_features``: che các feature này lúc đánh giá (stress test).
     """
     es = cache.get(partition, filled)
     if es.batch is None:
@@ -194,16 +187,15 @@ def evaluate_partition(model: MatchingModel, filled: bool, cache: EvalCache,
                             arxiv_ids=es.arxiv_ids, strata=es.strata, k=k)
 
 
-#: Feature bị che trong stress test lúc đánh giá (review PR #17, mục 2).
+#: Feature bị che trong stress test lúc đánh giá.
 STRESS_MASK: tuple[str, ...] = ("arxiv_id_in_fields",)
 
 
 def evaluate_with_stress(model: MatchingModel, filled: bool, cache: EvalCache,
                          partition: str, k: int = K) -> dict[str, Any]:
-    """:func:`evaluate_partition` + nhóm ``masked_<nhóm>``: cùng tập entry nhưng che ``STRESS_MASK``.
+    """:func:`evaluate_partition` + nhóm ``masked_<nhóm>`` (cùng entry, che ``STRESS_MASK``).
 
-    Stress test, không phải chỉ số chính: LightGBM đưa NaN vào nhánh "thiếu" đã học, nên kết
-    quả xấp xỉ việc coi mọi entry như entry không ghi ID. Chỉ số tự nhiên là nhóm ``no_id``.
+    Stress test, không phải chỉ số chính: chỉ số tự nhiên là nhóm ``no_id``.
     """
     rep = evaluate_partition(model, filled, cache, partition, k)
     masked = evaluate_partition(model, filled, cache, partition, k, mask_features=STRESS_MASK)
@@ -221,10 +213,7 @@ def entry_reciprocal_ranks(model: MatchingModel, es: EvalSet, k: int = K) -> np.
 
 
 def auto_row_weight(n_manual: int, n_auto: int, auto_share: float) -> float:
-    """Trọng số một entry auto để tổng trọng số auto = ``auto_share`` × tổng trọng số manual.
-
-    Manual mỗi entry 1.0. Không có entry manual (chế độ chỉ có nhãn auto) thì auto nhận 1.0.
-    """
+    """Trọng số một entry auto để tổng auto = ``auto_share`` × tổng manual (không có manual: 1.0)."""
     if n_auto == 0:
         return 0.0
     if n_manual == 0:
@@ -233,12 +222,10 @@ def auto_row_weight(n_manual: int, n_auto: int, auto_share: float) -> float:
 
 
 def build_train_batch(papers: Sequence[Paper], policy: TrainPolicy, filled: bool) -> RankingBatch | None:
-    """Batch huấn luyện: chỉ các cặp matched của bài Train; ``None`` nếu không có hàng nào.
+    """Batch huấn luyện: chỉ cặp matched của bài Train; ``None`` nếu không có hàng nào.
 
-    Manual matched trọng số 1.0 mỗi entry. Auto matched (khi ``include_auto_matched``) trọng số
-    :func:`auto_row_weight`, tức tổng trọng số auto = ``policy.auto_share`` × tổng manual, tính
-    trên chính các bài được đưa vào (mỗi fold CV tự tính lại). Entry no-match / unresolved
-    không phải nhãn nên bị bỏ qua. Feature trùng luật được che theo ``policy.mask_columns``.
+    Manual nặng 1.0 mỗi entry, auto nặng :func:`auto_row_weight` (tính trên chính các bài đưa vào);
+    feature trùng luật được che theo ``policy.mask_columns``.
     """
     per_paper: list[tuple[Paper, list[int], list[str | None], list[bool], list[str | None]]] = []
     n_manual = n_auto = 0

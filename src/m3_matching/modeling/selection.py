@@ -1,20 +1,7 @@
-"""Chọn chính sách và mô hình M3 sao cho ít bị nhiễu (khắc phục winner's curse, review PR #17).
+"""Chọn chính sách và mô hình M3 ít bị nhiễu (chống winner's curse khi Valid-manual chỉ ~5 bài).
 
-Valid-manual chỉ có khoảng 5 bài (~130 entry): mỗi entry đổi hạng làm MRR lệch ~0,008, nên thử
-nhiều cấu hình rồi lấy cấu hình cao nhất dễ chọn nhầm cấu hình "may mắn". Module này:
-
-1. **Gộp bằng chứng**: điểm chọn của một cấu hình là MRR@k trên *mọi entry* của
-   (các bài Train-manual được giữ lại trong GroupKFold theo bài) ∪ (Valid-manual). Mỗi fold fit
-   trên phần Train còn lại (bài auto luôn nằm trong phần fit), Valid dùng mô hình fit trên cả
-   Train. Mọi cấu hình được chấm trên đúng cùng một tập entry nên so sánh theo cặp được.
-2. **Bootstrap theo bài** (:func:`~src.m3_matching.evaluation.bootstrap_mrr_delta`): ước lượng
-   sai số của hiệu MRR giữa hai cấu hình, lấy mẫu lại theo bài vì entry trong bài tương quan.
-3. **Quy tắc 1-SE**: trong các cấu hình có điểm ``>= điểm cao nhất − SE(hiệu)``, chọn cấu
-   hình *đơn giản nhất* (thứ tự chính sách A < B < C < D; mô hình logreg < lgbm < lgbm_rank).
-4. **So với Naive baseline** trên cùng tập entry: mô hình phải thắng baseline (điểm) mới được
-   chọn; khoảng tin cậy 90% của hiệu số cho biết mức thắng có ý nghĩa hay không.
-
-Test không bao giờ được dùng ở đây.
+Điểm chọn = MRR trên mọi entry của (Train-manual giữ lại trong GroupKFold theo bài) ∪ (Valid-manual);
+so cấu hình bằng bootstrap theo bài, quy tắc 1-SE chọn cấu hình đơn giản nhất. Không dùng Test.
 """
 from __future__ import annotations
 

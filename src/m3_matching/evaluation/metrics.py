@@ -30,11 +30,7 @@ def is_valid_arxiv_id(value: object) -> bool:
 def reciprocal_ranks(
     predicted: Sequence[Sequence[str | None]], truth: Sequence[str | None], k: int = K
 ) -> np.ndarray:
-    """Reciprocal rank của từng entry: ``1/hạng`` trong top-k, ngược lại 0.
-
-    ``truth[i] is None`` (không có đáp án) luôn cho 0, kể cả khi ``predicted[i]`` có ô ``None``
-    (hai ``None`` không được coi là khớp nhau).
-    """
+    """1/hạng của đáp án trong top-k mỗi entry, ngoài top-k là 0; ``truth`` None luôn cho 0."""
     if len(predicted) != len(truth):
         raise ValueError(f"predicted ({len(predicted)}) và truth ({len(truth)}) khác độ dài")
     if k < 1:
@@ -56,11 +52,7 @@ def mrr_at_k(
     k: int = K,
     select: Sequence[bool] | None = None,
 ) -> float:
-    """MRR@k trên các entry được chọn **có đáp án** (``truth`` khác ``None``).
-
-    Entry ``truth is None`` không thuộc |Q| nên bị bỏ khỏi cả tử lẫn mẫu số. Trả ``nan`` (N/A)
-    nếu không còn entry nào.
-    """
+    """MRR@k trên các entry có đáp án (``truth`` khác None); trả NaN nếu không còn entry nào."""
     rr = reciprocal_ranks(predicted, truth, k)
     keep = np.array([t is not None for t in truth], dtype=bool)
     if select is not None:
@@ -101,11 +93,9 @@ def mrr_report(
     strata: Sequence[str] | None = None,
     k: int = K,
 ) -> dict[str, Any]:
-    """Báo cáo MRR@k: chung, theo nguồn nhãn (manual/auto), theo tầng và theo từng bài.
+    """Báo cáo MRR@k: chung, theo nguồn nhãn, theo từng bài và (nếu có ``strata``) theo tầng.
 
-    ``strata`` (ví dụ ``"id"`` / ``"no_id"``: entry có ghi arXiv ID hay không) thêm các nhóm
-    ``<tầng>`` và ``<nguồn>_<tầng>`` (``manual_no_id``...). Entry có ID gần như được feature
-    ``arxiv_id_in_fields`` giải hộ, nên ``manual_no_id`` phản ánh khả năng khớp mờ thật.
+    ``strata`` thêm nhóm ``<tầng>`` và ``<nguồn>_<tầng>`` (ví dụ ``manual_no_id``: khả năng khớp mờ thật).
     """
     rr = reciprocal_ranks(predicted, truth, k)
     answerable = np.array([t is not None for t in truth], dtype=bool)
@@ -161,11 +151,7 @@ def evaluate_ranking(
     strata: Sequence[str] | None = None,
     k: int = K,
 ) -> dict[str, Any]:
-    """Xếp hạng ``batch`` bằng ``model.rank_ids`` rồi tính :func:`mrr_report`.
-
-    ``batch`` là ``RankingBatch`` có ``candidate_ids`` (mỗi query là một entry có đáp án,
-    pool là toàn bộ reference của bài; **không** lấy mẫu). ``truth`` cùng thứ tự query.
-    """
+    """Xếp hạng ``batch`` bằng ``model.rank_ids`` (pool đầy đủ, không lấy mẫu) rồi tính :func:`mrr_report`."""
     if batch.n_queries != len(truth):
         raise ValueError(f"batch có {batch.n_queries} query nhưng truth có {len(truth)}")
     predicted = [list(row) for row in model.rank_ids(batch, k)]
@@ -181,12 +167,10 @@ def bootstrap_mrr_delta(
     seed: int = 0,
     alpha: float = 0.10,
 ) -> dict[str, float]:
-    """Bootstrap theo cặp, lấy mẫu lại theo NHÓM (bài báo): MRR(a) − MRR(b) trên cùng các entry.
+    """Bootstrap theo cặp, lấy mẫu lại theo NHÓM (bài): MRR(a) − MRR(b) trên cùng các entry.
 
-    Các entry trong một bài tương quan với nhau, nên đơn vị lấy mẫu là bài chứ không phải entry.
-    Mỗi lần lấy mẫu: chọn có hoàn lại ``n_bai`` bài, MRR = tổng rr / tổng số entry của các bài đó.
-    Trả về ``delta`` (trên dữ liệu gốc), ``se`` (độ lệch chuẩn bootstrap), ``lo``/``hi`` (khoảng
-    tin cậy ``1 − alpha``) và ``p_le_0`` (tỉ lệ lần lấy mẫu có delta <= 0).
+    Entry trong một bài tương quan nên đơn vị lấy mẫu là bài. Trả ``delta``, ``se``, khoảng tin cậy
+    ``lo``/``hi`` (mức ``1 − alpha``) và ``p_le_0`` (tỉ lệ lần lấy mẫu có delta <= 0).
     """
     a = np.asarray(rr_a, dtype=np.float64)
     b = np.asarray(rr_b, dtype=np.float64)
@@ -224,11 +208,9 @@ def compare_with_baseline(
     margin: float = 0.0,
     raise_if_not: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Mỗi mô hình có thắng Naive baseline không?
+    """Mỗi mô hình có thắng Naive baseline (MRR lớn hơn ít nhất ``margin``) trên nhóm ``primary`` không.
 
-    Mô hình ML chỉ có giá trị nếu MRR@k của nó **lớn hơn** baseline (hơn ít nhất ``margin``)
-    trên nhóm ``primary`` (mặc định bài manual). Chỉ gọi trên báo cáo Valid hoặc
-    cross-validation khi *chọn* mô hình; báo cáo Test chỉ để công bố kết quả.
+    Chỉ dùng báo cáo Valid để chọn; báo cáo Test chỉ để công bố.
     """
     if baseline not in reports:
         raise KeyError(f"thiếu báo cáo của baseline '{baseline}'")

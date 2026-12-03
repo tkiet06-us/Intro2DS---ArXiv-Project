@@ -129,12 +129,9 @@ def make_run_split(
 
 
 def drop_unusable_labels(papers: Sequence[Paper]) -> pd.DataFrame:
-    """Loại (tại chỗ) các nhãn không dùng được để train/đánh giá/xuất predictions nhất quán.
+    """Loại tại chỗ nhãn có ``citation_key`` không có trong bảng bibtex hoặc đáp án ngoài pool references.
 
-    Một nhãn bị loại khi ``citation_key`` không có trong bảng bibtex của bài, hoặc khi
-    ``groundtruth_arxiv_id`` không nằm trong pool references của bài (ví dụ bài thiếu
-    ``references.json``). Entry vẫn còn trong ``predictions`` (nếu có trong bảng bibtex), chỉ là
-    không có đáp án.
+    Entry vẫn còn trong ``predictions`` (nếu có trong bảng bibtex), chỉ là không có đáp án.
     """
     rows = []
     for p in papers:
@@ -179,8 +176,7 @@ def run_grid(
 ) -> tuple[pd.DataFrame, SelectionResult]:
     """Fit mọi (mô hình, chính sách) trên Train, chấm trên tập chọn (CV Train-manual + Valid) và chọn.
 
-    Trả về bảng lưới (kèm MRR từng nhóm trên Valid, chỉ để xem) và :class:`SelectionResult`.
-    Không đụng Test.
+    Trả bảng lưới (kèm MRR từng nhóm trên Valid để xem) và :class:`SelectionResult`; không đụng Test.
     """
     cache = EvalCache(papers)
     trainable = [s for s in specs.values() if s.trainable]
@@ -232,10 +228,7 @@ def evaluate_models(
     models: Mapping[str, tuple[MatchingModel, ModelSpec, str]],
     papers: Sequence[Paper],
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, dict[str, Any]]]:
-    """Đo Valid và Test cho từng mô hình ``{tên: (mô hình, spec, nhãn chính sách)}``.
-
-    Nhóm báo cáo: ``REPORT_GROUPS`` (gồm ``no_id``, ``manual_no_id`` và stress test ``masked_manual``).
-    """
+    """Đo Valid và Test (theo ``REPORT_GROUPS``) cho từng mô hình ``{tên: (mô hình, spec, nhãn chính sách)}``."""
     cache = EvalCache(papers)
     rows, pubs = [], []
     reports: dict[str, dict[str, Any]] = {"valid": {}, "test": {}}

@@ -1,14 +1,9 @@
 """Chính sách dùng nhãn khi huấn luyện (A, B, C, D) và feature cần che theo luật gán nhãn tự động.
 
-Hai điều chỉnh theo review PR #17:
-
-* **Trọng số auto theo tỉ phần** (``auto_share`` = ρ). Train có khoảng 650 entry manual nhưng
-  khoảng 67.000 entry auto, nên một trọng số cố định (``w_auto = 0.1``) vẫn cho auto tổng trọng số
-  gấp khoảng 10 lần manual. Mỗi entry auto nay có trọng số ``ρ · N_manual / N_auto`` (tính trên
-  chính tập train được đưa vào fit), tức tổng trọng số auto = ρ × tổng trọng số manual.
-* **Policy D** che cả 6 feature tiêu đề (kéo theo 3 cột ``composite_*``) ở các entry do luật
-  *tiêu đề* gán nhãn, để mô hình không học lại luật qua các feature tương quan với nó.
+Nhãn auto đặt trọng số theo tỉ phần ρ (tổng auto = ρ × tổng manual) vì auto nhiều gấp ~100 lần manual;
+Policy D che thêm feature tiêu đề ở entry do luật tiêu đề gán để mô hình không học lại luật.
 """
+
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -20,9 +15,7 @@ ARXIV_RULE = "arxiv_in_url"
 #: Luật gán nhãn tự động -> feature định nghĩa trùng luật, che (NaN) khi train ở B, C, D.
 RULE_MASK_FEATURES: dict[str, list[str]] = {ARXIV_RULE: ["arxiv_id_in_fields"]}
 
-#: 6 feature tiêu đề tương quan mạnh với nhau. Chỉ che ``title_lev_sim`` thì luật vẫn rò qua 5 cột
-#: còn lại, nên Policy D che cả nhóm (``features.columns_to_mask`` tự thêm 3 cột ``composite_*``,
-#: trong đó có ``composite_col_rank_in_paper``, tương ứng điều kiện ``mutual`` của luật).
+#: 6 feature tiêu đề tương quan mạnh: Policy D che cả nhóm (``columns_to_mask`` tự thêm 3 cột composite_*).
 TITLE_FEATURES: tuple[str, ...] = (
     "title_lev_sim",
     "title_word_jaccard",
@@ -77,13 +70,10 @@ class TrainPolicy:
 
 
 def policy_grid(auto_share: Sequence[float] = DEFAULT_AUTO_SHARE) -> list[TrainPolicy]:
-    """Lưới chính sách, xếp từ đơn giản đến phức tạp (thứ tự dùng cho quy tắc 1-SE).
+    """Lưới chính sách xếp từ đơn giản đến phức tạp (thứ tự dùng cho quy tắc 1-SE).
 
-    * A: chỉ manual matched.
-    * B(ρ): + auto matched với tổng trọng số ρ × manual, che feature trùng luật URL.
-    * C: như B với ρ = 1.0.
-    * D: như C, che thêm 6 feature tiêu đề ở entry do luật tiêu đề gán. So D với C cho biết mô
-      hình có đang học lại luật tiêu đề hay không.
+    A: chỉ manual; B(ρ): + auto, che feature trùng luật URL; C: như B với ρ = 1; D: như C, che thêm
+    6 feature tiêu đề ở entry do luật tiêu đề gán (so D với C để biết mô hình có học lại luật không).
     """
     grid = [TrainPolicy("A")]
     for s in auto_share:

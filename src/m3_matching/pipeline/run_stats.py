@@ -23,8 +23,7 @@ from src.m3_matching.modeling.policies import (
     is_title_rule,
 )
 
-#: Nhóm entry trong báo cáo MRR: tất cả, bài gán tay, bài gán tự động; entry KHÔNG ghi arXiv ID
-#: (chỉ số khớp mờ thật, review PR #17 mục 2); và stress test che ``arxiv_id_in_fields`` trên bài manual.
+#: Nhóm báo cáo MRR: tất cả, manual, auto, entry không ghi arXiv ID, stress test che arxiv_id_in_fields.
 REPORT_GROUPS: tuple[str, ...] = ("overall", MANUAL, AUTO, "no_id", "manual_no_id", "masked_manual")
 
 
@@ -89,12 +88,9 @@ def split_summary(split: Mapping[str, Mapping[str, str]]) -> pd.DataFrame:
 
 def label_issues(papers: Sequence[Paper], members: int, *,
                  allow_missing_manual: bool = False) -> pd.DataFrame:
-    """Phân loại lỗi của ``train.check_labels``.
+    """Phân loại lỗi của ``check_labels`` theo ``kind``: ``thieu_manual`` | ``split`` | ``du_lieu``.
 
-    Cột ``kind``: ``thieu_manual`` (split/quota vì chưa đủ bài manual; được bỏ qua khi
-    ``allow_missing_manual``), ``split`` (lỗi chia tập khác), ``du_lieu`` (nhãn trỏ tới entry hay
-    reference không có trong bảng...). Cột ``fatal`` cho biết lỗi có làm dừng lệnh không
-    (``du_lieu`` chỉ dừng khi chạy ``--strict``, xem :func:`main`).
+    ``fatal``: lỗi có làm dừng lệnh không (``du_lieu`` chỉ dừng khi chạy ``--strict``).
     """
     errors = check_labels(papers, members=members, enforce_quota=not allow_missing_manual)
     rows = []
@@ -143,10 +139,9 @@ def _feature_row(name: str, pos: np.ndarray, neg: np.ndarray) -> dict[str, Any]:
 
 
 def feature_stats(papers: Sequence[Paper]) -> pd.DataFrame:
-    """Thống kê 17 feature CHỈ trên Train, trên các hàng entry matched: cặp đúng vs cặp sai.
+    """Thống kê 17 feature trên Train (entry matched, tensor thô): cặp đúng vs cặp sai.
 
-    Dùng tensor thô (còn NaN) nên ``ti_le_nan`` là tỉ lệ thiếu thật; trung bình bỏ qua NaN.
-    ``chenh_lech`` = trung bình cặp đúng - trung bình cặp sai (dương lớn = feature tách tốt).
+    ``chenh_lech`` = TB cặp đúng - TB cặp sai; ``ti_le_nan`` là tỉ lệ thiếu thật.
     """
     P, N = _train_pair_features(papers)
     with np.errstate(all="ignore"), warnings.catch_warnings():
@@ -187,11 +182,7 @@ def policy_stats(papers: Sequence[Paper], policies: Sequence[TrainPolicy]) -> pd
 
 
 def positive_by_source(papers: Sequence[Paper], feature: str = "title_lev_sim") -> pd.DataFrame:
-    """Phân phối ``feature`` của CẶP ĐÚNG trên Train, tách manual / auto (và theo luật auto).
-
-    Minh họa thiên lệch "ca dễ" của nhãn auto (review PR #17 mục 3): luật tiêu đề chỉ bắt được cặp
-    có tiêu đề gần như trùng, nên cặp đúng của auto dồn về ``title_lev_sim`` ~ 1.
-    """
+    """Phân phối ``feature`` của cặp đúng trên Train, tách manual / auto / từng luật (thiên lệch "ca dễ" của auto)."""
     j = feat.FEATURE_NAMES.index(feature)
     vals: dict[str, list[float]] = {}
     for p in papers:

@@ -1,8 +1,6 @@
-"""P4-01 (Owner: Kiệt) – Huấn luyện, chọn chính sách nhãn A–D, so với Naive baseline, xuất predictions.
+"""Huấn luyện, chọn chính sách nhãn A–D, so với Naive baseline, xuất predictions (API cũ ``T.*``).
 
-Điểm chạy chính thức của M3 là ``pipeline/run_m3.py``; module này giữ API cũ
-(``T.load_papers``, ``T.check_labels``, ``T.run_pipeline``...) và dùng CHUNG logic chọn mô hình
-``modeling/selection.py`` (GroupKFold + bootstrap theo bài + quy tắc 1-SE) với ``run_m3``.
+Điểm chạy chính thức là ``pipeline/run_m3.py``; cả hai dùng chung ``modeling/selection.py``.
 """
 from __future__ import annotations
 
@@ -52,7 +50,7 @@ from src.m3_matching.labeling.label_checks import (  # noqa: F401
     check_quota,
 )
 
-# Các tên dưới đây được tái xuất để ``train`` vẫn là điểm truy cập cũ (``T.load_papers``...).
+# Tái xuất để ``T.<tên>`` cũ vẫn dùng được.
 from src.m3_matching.modeling.batches import (  # noqa: F401
     STRATA,
     EvalCache,
@@ -97,11 +95,7 @@ log = logging.getLogger("m3.train")
 
 def lopo_manual(spec: ModelSpec, policy: TrainPolicy, train_papers: Sequence[Paper],
                 k: int = K) -> float:
-    """Leave-one-publication-out trên các bài manual của Train: MRR@k gộp mọi entry bị giữ lại.
-
-    Mỗi lần bỏ một bài manual ra khỏi dữ liệu train (bài auto giữ nguyên), fit, rồi đo chính bài
-    đó trên các entry matched. Không dùng Valid hay Test.
-    """
+    """Leave-one-publication-out trên bài manual của Train (auto giữ nguyên): MRR@k gộp các entry bị giữ lại."""
     predicted: list[list[str | None]] = []
     truth: list[str | None] = []
     for held in [p for p in train_papers if p.source == MANUAL]:
@@ -168,12 +162,10 @@ def run_pipeline(
     predictions_path: str | Path | None = None,
     w_auto: Sequence[float] | None = None,
 ) -> dict[str, Any]:
-    """Lưới -> chọn (CV + Valid, 1-SE) -> đo Valid/Test -> xuất.
+    """Lưới -> chọn (CV + Valid, 1-SE) -> đo Valid/Test -> xuất predictions.
 
-    Mô hình cuối do :func:`run_selection` chọn: phải thắng Naive baseline trên tập chọn
-    (Train-manual CV ∪ Valid-manual); nếu không có mô hình nào thắng thì dùng chính baseline
-    (cảnh báo) hoặc ném lỗi khi ``require_beat``. Test chỉ được đo sau khi mọi lựa chọn đã chốt.
-    ``w_auto`` là tên cũ của ``auto_share``.
+    Mô hình cuối phải thắng Naive baseline trên tập chọn, nếu không thì dùng baseline (hoặc lỗi khi
+    ``require_beat``). Test chỉ đo sau khi mọi lựa chọn đã chốt. ``w_auto`` là tên cũ của ``auto_share``.
     """
     if w_auto is not None:
         auto_share = w_auto

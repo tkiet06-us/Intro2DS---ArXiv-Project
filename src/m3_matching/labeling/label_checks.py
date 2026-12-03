@@ -31,11 +31,10 @@ def _n_matched(paper: Paper) -> int:
 def check_quota(
     papers: Sequence[Paper], *, members: int = 5, n_publications: int | None = None
 ) -> list[str]:
-    """Kiểm tra ngưỡng gán nhãn toàn nhóm; trả về danh sách lỗi ``"quota: ..."`` (rỗng = đạt).
+    """Ngưỡng gán nhãn toàn nhóm; trả danh sách lỗi ``"quota: ..."`` (rỗng = đạt).
 
-    Nhóm ``members`` người cần ``>= 5k`` bài manual với ``>= 100k`` cặp matched, và số bài auto
-    ``>= 2k`` và ``>= 10%`` số bài ngoài nhóm manual. Mốc 10% chỉ kiểm khi biết ``n_publications``
-    (tổng số bài của corpus). Ngưỡng ``>= 20`` cặp mỗi bài manual nằm ở :func:`check_labels`.
+    Cần >= 5k bài manual, >= 100k cặp matched manual, số bài auto >= 2k và >= 10% số bài ngoài
+    manual (mốc 10% chỉ kiểm khi biết ``n_publications``).
     """
     errors: list[str] = []
     manual = [p for p in papers if p.source == MANUAL]
@@ -174,11 +173,10 @@ def check_labels(
     n_publications: int | None = None,
     enforce_quota: bool = True,
 ) -> list[str]:
-    """Kiểm tra nhãn trước khi train; trả về danh sách lỗi (rỗng = đạt).
+    """Kiểm tra nhãn trước khi train; trả danh sách lỗi (rỗng = đạt).
 
-    ``members`` là số thành viên: Test và Valid mỗi tập có ``members`` bài manual và ``members``
-    bài auto. ``enforce_quota`` bật thêm :func:`check_quota` (ngưỡng toàn nhóm); tắt khi nhãn
-    còn gán dở. ``label_files`` không được dùng, chỉ giữ để tương thích.
+    Valid/Test mỗi tập có ``members`` bài manual và ``members`` bài auto; ``enforce_quota`` bật thêm
+    :func:`check_quota`. ``label_files`` không dùng, chỉ giữ để tương thích.
     """
     errors: list[str] = []
     for p in papers:
