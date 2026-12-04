@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 
 from src.common.ids import to_folder_name
-from src.m2_parsing.dedup import _infer_kind
+from src.m2_parsing.dedup.fulltext import _infer_kind
 from src.m3_matching.data.paper_dates import (
     DefaultDates,
     dates_by_paper,

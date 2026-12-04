@@ -11,12 +11,45 @@ from src.common.ids import from_folder_name, to_folder_name
 
 __all__ = [
     "append_jsonl",
+    "atomic_write_text",
     "from_folder_name",
     "iter_jsonl",
     "read_json",
+    "read_text_fallback",
     "to_folder_name",
     "write_json",
 ]
+
+
+def read_text_fallback(path: Path | str) -> str:
+    """Đọc file văn bản UTF-8, fallback sang latin-1 và chuẩn hóa ``\\r\\n``/``\\r`` về ``\\n``."""
+    raw = Path(path).read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def atomic_write_text(path: Path | str, text: str) -> None:
+    """Ghi chuỗi UTF-8 an toàn khi bị ngắt giữa chừng (ghi file tạm, fsync rồi đổi tên)."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    # File tạm có tên duy nhất, nằm cùng thư mục để os.replace là rename trong cùng ổ.
+    fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=target.name + ".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(text)
+            # flush + fsync: ép dữ liệu xuống đĩa trước khi đổi tên, tránh file đích rỗng/cụt.
+            handle.flush()
+            os.fsync(handle.fileno())
+        # mkstemp tạo file quyền 0600; đặt lại 0644 để dùng chung thư mục vẫn đọc được.
+        os.chmod(tmp_name, 0o644)
+        os.replace(tmp_name, target)
+    except BaseException:
+        # Bắt cả KeyboardInterrupt (Ctrl+C): dọn file tạm rồi ném lại lỗi, không nuốt lỗi.
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -30,29 +63,9 @@ def write_json(path: Path, data: Any) -> None:
         ValueError: Khi data chứa NaN hoặc Infinity (không hợp lệ theo chuẩn JSON).
         TypeError: Khi data chứa kiểu không tuần tự hóa được.
     """
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # File tạm có tên duy nhất, nằm cùng thư mục để os.replace là rename trong cùng ổ.
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            # ensure_ascii=False để giữ tên tác giả có dấu, indent=2 cho dễ đọc diff.
-            # allow_nan=False để NaN báo lỗi NGAY ở đây, thay vì ghi ra JSON sai chuẩn và nổ
-            # ở bước đọc sau (ví dụ Pydantic từ chối year = NaN) khi đã khó truy ra nguồn.
-            json.dump(data, handle, ensure_ascii=False, indent=2, allow_nan=False)
-
-            # flush + fsync: ép dữ liệu xuống đĩa trước khi đổi tên, để mất điện hay VM bị thu
-            # hồi không để lại file đích rỗng/cụt (checkpoint mất còn nguy hiểm hơn chạy chậm).
-            handle.flush()
-            os.fsync(handle.fileno())
-        # mkstemp tạo file quyền 0600; đặt lại 0644 để file đích có quyền như file thường,
-        # để dùng chung thư mục (Drive, nhóm) đọc được.
-        os.chmod(tmp_name, 0o644)
-        os.replace(tmp_name, path)
-    except BaseException:
-        # Bắt cả KeyboardInterrupt (Ctrl+C): dọn file tạm rồi ném lại lỗi, không nuốt lỗi.
-        Path(tmp_name).unlink(missing_ok=True)
-        raise
+    # allow_nan=False để NaN báo lỗi NGAY ở đây, thay vì ghi ra JSON sai chuẩn.
+    payload = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
+    atomic_write_text(path, payload)
 
 
 def read_json(path: Path) -> Any:

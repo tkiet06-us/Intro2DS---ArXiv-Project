@@ -26,8 +26,6 @@ TITLE_FEATURES: tuple[str, ...] = (
 
 #: ρ mặc định của Policy B; C và D luôn dùng ρ = 1.0 (auto nặng ngang manual).
 DEFAULT_AUTO_SHARE: tuple[float, ...] = (0.5,)
-#: Tên cũ, giữ để mã gọi ``--w-auto`` / ``DEFAULT_W_AUTO`` không vỡ (ý nghĩa nay là ρ).
-DEFAULT_W_AUTO = DEFAULT_AUTO_SHARE
 
 
 def is_title_rule(rule: str | None) -> bool:
@@ -47,11 +45,6 @@ class TrainPolicy:
     auto_share: float = 1.0
     mask_rule_features: bool = False
     mask_title_rules: bool = False
-
-    @property
-    def w_auto(self) -> float:
-        """Tên cũ của ``auto_share`` (giữ cho bảng/CSV cũ)."""
-        return self.auto_share
 
     @property
     def label(self) -> str:

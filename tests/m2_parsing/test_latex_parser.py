@@ -1,11 +1,11 @@
-"""Unit tests cho src/m2_parsing/latex_parser.py (dùng tests/mock_data)."""
+"""Unit tests cho src/m2_parsing/tex/resolver.py (dùng tests/mock_data)."""
 
 import logging
 from pathlib import Path
 
 import pytest
 
-from src.m2_parsing.latex_parser import extract_title, find_main_tex, resolve_includes
+from src.m2_parsing.tex.resolver import extract_title, find_main_tex, resolve_includes
 
 PREAMBLE = "\\documentclass{article}\n\\begin{document}\n"
 
@@ -21,8 +21,9 @@ def _write(root: Path, rel: str, text: str) -> str:
 # find_main_tex: file chính là file chứa \documentclass
 
 
-def test_find_main_single_file(tmp_path):
-    main = _write(tmp_path, "main.tex", PREAMBLE + "Hello.\n\\end{document}\n")
+@pytest.mark.parametrize("name", ["main.tex", "source/PAPER.TEX"])
+def test_find_main_single_file(tmp_path, name):
+    main = _write(tmp_path, name, PREAMBLE + "Hello.\n\\end{document}\n")
     assert Path(find_main_tex(str(tmp_path))).resolve() == Path(main).resolve()
 
 
@@ -44,8 +45,9 @@ def test_find_main_ignores_commented_documentclass(tmp_path):
 
 # Giả định: Không có file nào chứa \documentclass thì báo lỗi rõ ràng, không trả bừa một file.
 # Nếu nhóm chọn ném lỗi khác (hoặc trả None) thì sửa tuple ngoại lệ bên dưới.
-def test_find_main_without_documentclass_raises(tmp_path):
-    _write(tmp_path, "a.tex", "\\section{Only a fragment}\n")
+@pytest.mark.parametrize("name", ["a.tex", "a.TEX"])
+def test_find_main_without_documentclass_raises(tmp_path, name):
+    _write(tmp_path, name, "\\section{Only a fragment}\n")
     with pytest.raises((FileNotFoundError, ValueError)):
         find_main_tex(str(tmp_path))
 

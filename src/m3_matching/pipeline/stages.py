@@ -177,8 +177,9 @@ def evaluate_models(
 
 def export_predictions(model: MatchingModel, spec: ModelSpec, papers: Sequence[Paper],
                        path: str | Path) -> pd.DataFrame:
-    """Dự đoán top-5 cho MỌI entry của mọi bài, kiểm tra schema, ghi Parquet; trả về DataFrame."""
+    """Dự đoán top-5 cho MỌI entry của mọi bài, kiểm tra schema và đủ dòng, ghi Parquet; trả DataFrame."""
     rows = predict_rows(model, spec.filled, papers)
     table = write_predictions(path, rows, {p.arxiv_id: p.candidate_ids for p in papers},
-                              {p.arxiv_id: p.partition for p in papers})
+                              {p.arxiv_id: p.partition for p in papers},
+                              expected_keys={p.arxiv_id: p.keys for p in papers})
     return table.to_pandas()

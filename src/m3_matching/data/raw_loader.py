@@ -53,20 +53,62 @@ def _year(raw: str | None) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _read_bib(path: Path, arxiv_id: str) -> list[dict]:
+# Header một entry: ``@type{key,`` hoặc ``@type{key}`` (key có thể chứa khoảng trắng, entry có thể rỗng).
+_BIB_HEADER = re.compile(r"^[ \t]*@(?P<type>\w+)[ \t]*[{(][ \t]*(?P<key>[^,{}()\n]*?)[ \t]*(?=[,})\n])", re.MULTILINE)
+_NON_ENTRY_TYPES = {"string", "preamble", "comment"}
+_KEY_PLACEHOLDER = "m3placeholderkey"
+
+
+def _parse_bib_text(text: str) -> list[dict]:
     parser = BibTexParser(common_strings=True)
     parser.ignore_nonstandard_types = False
-    db = bibtexparser.loads(path.read_text(encoding="utf-8", errors="replace"), parser=parser)
-    rows = []
-    for e in db.entries:
-        raw = " ".join(str(e[k]) for k in _ID_FIELDS if e.get(k))
-        rows.append(dict(
-            arxiv_id=arxiv_id, citation_key=e.get("ID"), entry_type=e.get("ENTRYTYPE", "misc"),
-            title=e.get("title"), authors=_authors(e.get("author")), year=_year(e.get("year")),
-            doi=e.get("doi"), journal=e.get("journal") or e.get("booktitle"), url=e.get("url"),
-            raw_text=raw or None,
-        ))
-    return rows
+    return bibtexparser.loads(text, parser=parser).entries
+
+
+def _bib_blocks(text: str) -> list[tuple[str, str, str]]:
+    """``(entry_type, key, khối văn bản)`` của mọi entry theo thứ tự trong file (key đầu tiên nếu trùng)."""
+    heads = [m for m in _BIB_HEADER.finditer(text) if m.group("type").lower() not in _NON_ENTRY_TYPES]
+    blocks, seen = [], set()
+    for m, nxt in zip(heads, [*heads[1:], None]):
+        key = m.group("key").strip()
+        if key and key not in seen:
+            seen.add(key)
+            blocks.append((m.group("type").lower(), key, text[m.start():nxt.start() if nxt else len(text)]))
+    return blocks
+
+
+def _parse_block(entry_type: str, key: str, block: str) -> dict:
+    """Đọc lại riêng một entry parser bỏ sót (key có khoảng trắng); rỗng thì chỉ còn key và loại."""
+    head = _BIB_HEADER.match(block)
+    fixed = block[:head.start("key")] + _KEY_PLACEHOLDER + block[head.end("key"):] if head else block
+    entries = _parse_bib_text(fixed)
+    entry = dict(entries[0]) if entries else {"ENTRYTYPE": entry_type}
+    entry["ID"] = key
+    return entry
+
+
+def _bib_row(entry: dict, arxiv_id: str) -> dict:
+    raw = " ".join(str(entry[k]) for k in _ID_FIELDS if entry.get(k))
+    return dict(
+        arxiv_id=arxiv_id, citation_key=entry.get("ID"), entry_type=entry.get("ENTRYTYPE", "misc"),
+        title=entry.get("title"), authors=_authors(entry.get("author")), year=_year(entry.get("year")),
+        doi=entry.get("doi"), journal=entry.get("journal") or entry.get("booktitle"), url=entry.get("url"),
+        raw_text=raw or None,
+    )
+
+
+def _read_bib(path: Path, arxiv_id: str) -> list[dict]:
+    """Mỗi key trong ``refs.bib`` đúng một dòng, kể cả entry rỗng (``@misc{supp,}``) hay key có khoảng trắng."""
+    text = path.read_text(encoding="utf-8", errors="replace")
+    parsed: dict[str, dict] = {}
+    for e in _parse_bib_text(text):
+        parsed.setdefault(e.get("ID"), e)
+    entries = [parsed.pop(key, None) or _parse_block(etype, key, block) for etype, key, block in _bib_blocks(text)]
+    entries += parsed.values()  # entry parser đọc được nhưng không khớp header nào
+    recovered = sum(1 for e in entries if not any(v for k, v in e.items() if k not in ("ID", "ENTRYTYPE")))
+    if recovered:
+        log.info("bài %s: %d entry rỗng trong %s vẫn được giữ", arxiv_id, recovered, path.name)
+    return [_bib_row(e, arxiv_id) for e in entries]
 
 
 def _read_references(path: Path, arxiv_id: str) -> list[dict]:

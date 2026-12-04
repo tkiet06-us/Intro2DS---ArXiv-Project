@@ -114,7 +114,7 @@ def build_parser() -> argparse.ArgumentParser:
     ml = ap.add_argument_group("mô hình")
     ml.add_argument("--models", nargs="+", default=list(MODEL_ORDER),
                     help="trong số: " + " ".join(MODEL_ORDER) + " (baseline luôn chạy; mặc định: tất cả)")
-    ml.add_argument("--auto-share", "--w-auto", dest="auto_share", nargs="+", type=float,
+    ml.add_argument("--auto-share", dest="auto_share", nargs="+", type=float,
                     default=list(DEFAULT_AUTO_SHARE),
                     help="ρ của chính sách B: tổng trọng số auto / tổng trọng số manual (C, D luôn = 1.0)")
     ml.add_argument("--trees", type=int, default=DEFAULT_TREES, help="số cây LightGBM")

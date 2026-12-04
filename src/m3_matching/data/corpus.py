@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.common.ids import from_folder_name
-from src.m2_parsing import bibtex_extractor, dedup, latex_parser
+from src.m2_parsing.bibtex import extract_bibtex, parse_bib_file
+from src.m2_parsing.dedup import dedup_bibtex_versions
+from src.m2_parsing.tex import resolve_paper
 from src.m3_matching.paths import DEFAULT_PAPERS_DIR
 from src.schemas import Bibtex, Reference
 
@@ -71,10 +73,10 @@ def extract_entries_from_raw(paper_dir: Path) -> list[dict]:
     """Trích mục BibTeX từ nguồn TeX thô của mọi version rồi khử trùng như M2."""
     by_version: dict[int, list[dict]] = {}
     for version, vdir in _version_dirs(paper_dir):
-        latex = latex_parser.resolve_paper(vdir)
+        latex = resolve_paper(vdir)
         # Trích trên nội dung đã ghép, TRƯỚC cleanup, giống run_m2.
-        by_version[version] = bibtex_extractor.extract_bibtex(latex, vdir) if latex else []
-    entries, _ = dedup.dedup_bibtex_versions(by_version)
+        by_version[version] = extract_bibtex(latex, vdir) if latex else []
+    entries, _ = dedup_bibtex_versions(by_version)
     return entries
 
 
@@ -87,7 +89,7 @@ def load_paper(
     processed_bib = processed_root / paper_dir.name / PROCESSED_BIB_NAME if processed_root else None
     try:
         if processed_bib is not None and processed_bib.is_file():
-            raw_entries = bibtex_extractor.parse_bib_file(processed_bib)
+            raw_entries = parse_bib_file(processed_bib)
             record.entry_source = "processed"
         else:
             raw_entries = extract_entries_from_raw(paper_dir)
