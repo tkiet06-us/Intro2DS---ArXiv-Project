@@ -135,8 +135,8 @@ def read_sheet(path: Path, paper: PaperRecord, member: str, role: str) -> SheetR
     return res
 
 
-def collect(assignment: list[dict], root: Path, sheets_dir: Path) -> list[SheetResult]:
-    """Đọc mọi phiếu có trong ``sheets_dir`` theo assignment."""
+def collect(assignment: list[dict], root: Path, processed_root: Path, sheets_dir: Path) -> list[SheetResult]:
+    """Đọc mọi phiếu có trong ``sheets_dir`` theo assignment; bài đọc từ ``root`` (M1) và ``processed_root`` (M2)."""
     results = []
     cache: dict[str, PaperRecord] = {}
     for row in assignment:
@@ -145,7 +145,7 @@ def collect(assignment: list[dict], root: Path, sheets_dir: Path) -> list[SheetR
             continue
         aid = row["arxiv_id"]
         if aid not in cache:
-            cache[aid] = _load(root, aid)
+            cache[aid] = _load(root, aid, processed_root)
         results.append(read_sheet(path, cache[aid], row["member"], row["role"]))
     return results
 

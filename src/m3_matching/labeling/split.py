@@ -1,4 +1,4 @@
-"""P4-01 (Owner: Kiệt) – Chia Train/Valid/Test theo bài, ghi ``data/labels/split.json``.
+"""P4-01 (Owner: Kiệt) – Chia Train/Valid/Test theo bài, ghi ``split.json`` vào thư mục nhãn.
 Mỗi thành viên góp 1 bài manual + 1 bài auto vào Valid và Test; chọn ổn định theo seed.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ from typing import Any, Mapping, Sequence
 import yaml
 
 from src.m3_matching.data.labels import AUTO, MANUAL, MATCHED, iter_label_docs
+from src.m3_matching.paths import DEFAULT_LABELS_DIR
 
 log = logging.getLogger("m3.split")
 
@@ -217,7 +218,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--config", default=str(DEFAULT_CONFIG),
                     help="file config chứa m3_labeling.members (dải ID của từng thành viên)")
-    ap.add_argument("--labels", default="data/labels")
+    ap.add_argument("--labels", default=DEFAULT_LABELS_DIR.as_posix(), help="thư mục file nhãn <id>.json")
     ap.add_argument("--assignment", default=None,
                     help="(tùy chọn) assignment.csv để kiểm tra bài gán tay; không ảnh hưởng split")
     ap.add_argument("--range-counts", default="data/labels/auto_ids.csv",

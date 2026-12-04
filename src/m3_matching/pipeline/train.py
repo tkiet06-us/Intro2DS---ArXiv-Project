@@ -25,7 +25,7 @@ from src.m3_matching.data.labels import (  # noqa: F401
     load_labels,
 )
 from src.m3_matching.data.papers import Paper, load_papers, read_table  # noqa: F401
-from src.m3_matching.paths import DEFAULT_PREDICTIONS_PATH
+from src.m3_matching.paths import DEFAULT_LABELS_DIR, DEFAULT_PREDICTIONS_PATH
 from src.m3_matching.evaluation import (  # noqa: F401
     PARTITIONS,
     SOURCES,
@@ -237,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--bibtex", required=True, help="bảng bibtex (.parquet/.csv/.jsonl)")
     ap.add_argument("--references", required=True, help="bảng references (.parquet/.csv/.jsonl)")
-    ap.add_argument("--labels", default="data/labels", help="thư mục chứa split.json và <id>.json")
+    ap.add_argument("--labels", default=DEFAULT_LABELS_DIR.as_posix(), help="thư mục chứa split.json và <id>.json")
     ap.add_argument("--out-dir", default="models", help="nơi lưu mô hình (*.pkl, không commit)")
     ap.add_argument("--reports-dir", default="reports")
     ap.add_argument("--predictions", default=DEFAULT_PREDICTIONS_PATH.as_posix())

@@ -26,7 +26,7 @@ from src.m3_matching.labeling.auto_label.evaluation import (
 from src.m3_matching.labeling.auto_label.predict import label_paper, predict_paper
 from src.m3_matching.labeling.auto_label.rules import ARXIV_RULE, Rule, default_rules, rule_grid
 from src.m3_matching.labeling.auto_label.scoring import PaperScores, _title, score_paper
-from src.m3_matching.paths import DEFAULT_LABEL_OUT_DIR, DEFAULT_PAPERS_DIR
+from src.m3_matching.paths import DEFAULT_LABELS_DIR, DEFAULT_PROCESSED_DIR, DEFAULT_RAW_DIR
 
 logger = logging.getLogger("src.m3_matching.labeling.auto_label")
 
@@ -216,11 +216,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("evaluate", "label", "audit"):
         p = sub.add_parser(name)
-        p.add_argument("--raw-root", type=Path, default=DEFAULT_PAPERS_DIR,
-                       help=f"thư mục bài (mặc định: {DEFAULT_PAPERS_DIR.as_posix()})")
-        p.add_argument("--processed-root", type=Path, default=None,
-                       help="thư mục đầu ra M2 (chứa <yymm-id>/refs.bib); mặc định = --raw-root; "
-                            "bài không có refs.bib thì trích từ TeX")
+        p.add_argument("--raw-root", type=Path, default=DEFAULT_RAW_DIR,
+                       help=f"thư mục bài M1, chứa <yymm-id>/references.json (mặc định: {DEFAULT_RAW_DIR.as_posix()})")
+        p.add_argument("--processed-root", type=Path, default=DEFAULT_PROCESSED_DIR,
+                       help="thư mục bài M2, chứa <yymm-id>/refs.bib; bài không có refs.bib thì trích từ TeX "
+                            f"(mặc định: {DEFAULT_PROCESSED_DIR.as_posix()})")
         p.add_argument("--ids-file", type=Path, default=None, help="mỗi dòng một arXiv ID chuẩn")
         p.add_argument("--one-to-one", action="store_true",
                        help="mỗi ứng viên chỉ gán cho một mục (mục ưu tiên hơn thắng)")
@@ -236,15 +236,13 @@ def build_parser() -> argparse.ArgumentParser:
     au.add_argument("--rules", nargs="*", default=None, help="mặc định = chuỗi luật mặc định")
     au.add_argument("--out", type=Path, default=Path("reports/auto_label_audit.csv"))
     lb = sub.choices["label"]
-    lb.add_argument("--out-dir", type=Path, default=DEFAULT_LABEL_OUT_DIR,
+    lb.add_argument("--out-dir", type=Path, default=DEFAULT_LABELS_DIR,
                     help="thư mục ghi file nhãn auto <yymm-id>.json, chung với nhãn tay "
-                         f"(mặc định: {DEFAULT_LABEL_OUT_DIR.as_posix()})")
+                         f"(mặc định: {DEFAULT_LABELS_DIR.as_posix()})")
     return ap
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.processed_root is None:
-        args.processed_root = args.raw_root  # refs.bib nằm ngay trong thư mục bài
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     return {"evaluate": _cmd_evaluate, "label": _cmd_label, "audit": _cmd_audit}[args.cmd](args)

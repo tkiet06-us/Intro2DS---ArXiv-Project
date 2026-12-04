@@ -45,7 +45,7 @@ from src.m3_matching.labeling.manual_label.worksheet import (
     build_worksheet,
     worksheet_path,
 )
-from src.m3_matching.paths import DEFAULT_LABEL_OUT_DIR, DEFAULT_PAPERS_DIR
+from src.m3_matching.paths import DEFAULT_LABELS_DIR, DEFAULT_PROCESSED_DIR, DEFAULT_RAW_DIR
 
 CLI_HELP = """Gán nhãn TAY cho M3 (task P3-04): chọn bài, xuất phiếu Excel, kiểm tra và nhập lại thành JSON.
 
@@ -78,8 +78,8 @@ Quy ước nhãn:
     - Bài đã gán tay không được đưa qua gán tự động.
     - Bài tự động: 10% số bài chưa gán tay của TỪNG thành viên (tính theo số bài).
 
-Dữ liệu mỗi bài ``<root>/<yymm-id>/``: ``refs.bib`` (M2), ``references.json`` (M1),
-``metadata.json`` (M1). Chỉ bài CÓ ``refs.bib`` mới được chọn, để ``citation_key`` khớp bảng
+Dữ liệu mỗi bài: ``<raw-root>/<yymm-id>/`` chứa ``references.json`` và ``metadata.json`` (M1),
+``<processed-root>/<yymm-id>/`` chứa ``refs.bib`` (M2). Chỉ bài CÓ ``refs.bib`` mới được chọn, để ``citation_key`` khớp bảng
 ``bibtex`` cuối cùng (xem ``corpus.py``).
 
 Định dạng file nhãn tay ``data/labels/m3_label_result/<yymm-id>.json`` (theo thứ tự dòng
@@ -120,7 +120,7 @@ def _cmd_select(args: argparse.Namespace) -> int:
         auto_ids = {x.strip() for x in args.auto_ids.read_text(encoding="utf-8").splitlines() if x.strip()}
         logger.info("Loại %d bài đã chọn gán tự động (%s)", len(auto_ids), args.auto_ids)
     rows = select_papers(
-        args.root, members, per_member=args.per_member,
+        args.raw_root, members, processed_root=args.processed_root, per_member=args.per_member,
         cross=args.cross, min_entries=args.min_entries, max_entries=args.max_entries,
         min_candidates=args.min_candidates, scan=args.scan, seed=args.seed,
         ranges=ranges or None, keep=keep, exclude=auto_ids)
@@ -151,7 +151,7 @@ def _cmd_export(args: argparse.Namespace) -> int:
             continue
         aid = row["arxiv_id"]
         if aid not in cache:
-            cache[aid] = _load(args.root, aid)
+            cache[aid] = _load(args.raw_root, aid, args.processed_root)
         build_worksheet(cache[aid], row.get("title", ""), row["member"], row["role"], path)
         n_new += 1
     logger.info("Đã tạo %d phiếu trong %s (bỏ qua %d phiếu đã có)", n_new, args.out_dir, n_skip)
@@ -205,13 +205,13 @@ def _print_status(results: list[SheetResult], assignment: list[dict]) -> bool:
 
 def _cmd_status(args: argparse.Namespace) -> int:
     assignment = read_assignment(args.assignment)
-    results = collect(assignment, args.root, args.sheets)
+    results = collect(assignment, args.raw_root, args.processed_root, args.sheets)
     return 0 if _print_status(results, assignment) else 1
 
 
 def _cmd_agree(args: argparse.Namespace) -> int:
     assignment = read_assignment(args.assignment)
-    results = collect(assignment, args.root, args.sheets)
+    results = collect(assignment, args.raw_root, args.processed_root, args.sheets)
     main = {(r.arxiv_id): r for r in results if r.role == "main"}
     all_a, all_b, rows_out = [], [], []
     for r in results:
@@ -249,7 +249,7 @@ def _cmd_agree(args: argparse.Namespace) -> int:
 
 def _cmd_import(args: argparse.Namespace) -> int:
     assignment = read_assignment(args.assignment)
-    results = collect(assignment, args.root, args.sheets)
+    results = collect(assignment, args.raw_root, args.processed_root, args.sheets)
     ok = _print_status(results, assignment)
     if not ok and not args.allow_partial:
         print("Chưa nhập: còn lỗi hoặc chưa đủ quota")
@@ -288,9 +288,9 @@ def _cmd_auto_pool(args: argparse.Namespace) -> int:
     if not manual:
         logger.warning("Không có assignment gán tay: không loại được bài nào")
     by_id: dict[str, Path] = {}
-    for name in sorted(os.listdir(args.root)):  # chỉ đọc tên, không stat từng thư mục
+    for name in sorted(os.listdir(args.raw_root)):  # chỉ đọc tên, không stat từng thư mục
         if _NEW_ID_RE.fullmatch(name.replace("-", ".")):
-            by_id[from_folder_name(name)] = args.root / name
+            by_id[from_folder_name(name)] = args.raw_root / name
 
     picked_all: list[str] = []
     summary = []
@@ -303,7 +303,7 @@ def _cmd_auto_pool(args: argparse.Namespace) -> int:
         picked = []
         for aid in pool:
             d = by_id[aid]
-            bib, refs = d / "refs.bib", d / "references.json"
+            bib, refs = args.processed_root / d.name / "refs.bib", d / "references.json"
             if not (bib.is_file() and refs.is_file()) or "@" not in bib.read_text(encoding="utf-8", errors="ignore"):
                 continue
             try:
@@ -356,9 +356,12 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
 
     def common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--root", type=Path, default=DEFAULT_PAPERS_DIR,
-                        help="thư mục chứa các thư mục bài <yymm-id>/ (refs.bib, references.json, metadata.json); "
-                             f"mặc định: {DEFAULT_PAPERS_DIR.as_posix()}")
+        sp.add_argument("--raw-root", type=Path, default=DEFAULT_RAW_DIR,
+                        help="thư mục bài M1 <yymm-id>/ (references.json, metadata.json); "
+                             f"mặc định: {DEFAULT_RAW_DIR.as_posix()}")
+        sp.add_argument("--processed-root", type=Path, default=DEFAULT_PROCESSED_DIR,
+                        help="thư mục bài M2 <yymm-id>/ (refs.bib); "
+                             f"mặc định: {DEFAULT_PROCESSED_DIR.as_posix()}")
 
     sp = sub.add_parser("select", help="chọn bài và phân công")
     common(sp)
@@ -418,9 +421,9 @@ def build_parser() -> argparse.ArgumentParser:
         if name == "agree":
             sp.add_argument("--out", type=Path, default=Path("data/labels/manual/bat_dong.csv"))
         if name == "import":
-            sp.add_argument("--out-dir", type=Path, default=DEFAULT_LABEL_OUT_DIR,
+            sp.add_argument("--out-dir", type=Path, default=DEFAULT_LABELS_DIR,
                             help="thư mục ghi file nhãn tay <yymm-id>.json "
-                                 f"(mặc định: {DEFAULT_LABEL_OUT_DIR.as_posix()})")
+                                 f"(mặc định: {DEFAULT_LABELS_DIR.as_posix()})")
             sp.add_argument("--allow-partial", action="store_true")
         sp.set_defaults(func=func)
     return p
