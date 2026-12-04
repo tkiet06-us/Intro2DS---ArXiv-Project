@@ -136,6 +136,7 @@ Mỗi hạng mục có một người phụ trách và một người review ch�
 │   │   ├── s2/                     # Semantic Scholar API: lấy và lưu references
 │   │   ├── pipeline/               # Tổng hợp thống kê M1
 │   │   ├── profiler.py             # Đo thời gian, RAM đỉnh/trung bình, dung lượng đĩa
+│   │   ├── notebooks/benchmark.ipynb
 │   │   └── run_m1.py               # Runner M1: discovery + crawl arXiv + S2 song song
 │   ├── m2_parsing/
 │   │   ├── tex/                    # Multi-file Resolver, LaTeX Cleanup & Math Normalization
