@@ -500,8 +500,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--drive_dir",
         type=Path,
-        default=DEFAULT_DRIVE_DIR,
-        help="Thư mục Data/ trên Google Drive (mặc định: /content/drive/MyDrive/Data)",
+        default=None,
+        help=f"Thư mục Data/ trên Google Drive (vd: {DEFAULT_DRIVE_DIR}); bỏ trống để đọc trực tiếp từ --raw_dir/--processed_dir",
     )
     parser.add_argument(
         "--restage",

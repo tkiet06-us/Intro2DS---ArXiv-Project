@@ -4,7 +4,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from src.common.utils_io import read_json, write_json
-from src.m3_matching import export_parquet as ep
+from src.m3_matching.export import export_parquet as ep
 from src.schemas import PARQUET_SCHEMAS
 from tests.make_mock import PARQUET_FILE_NAME, generate
 
