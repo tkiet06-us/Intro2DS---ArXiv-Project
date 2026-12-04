@@ -293,7 +293,7 @@ Mọi con số trong mục này lấy từ thư mục nhãn `data/labels/m3_labe
 | Giai đoạn | Bước trong notebook | File kết quả dùng để phân tích |
 | :--- | :--- | :--- |
 | [6.1. Gán nhãn](#61-gán-nhãn-data-labeling) | CLI gán nhãn, bước 1–3 | file nhãn JSON, `split_summary.csv` |
-| [6.2. Làm sạch dữ liệu](#62-làm-sạch-dữ-liệu-data-cleaning--preprocessing) | 4 | thống kê trong `feature_analysis.ipynb` |
+| [6.2. Làm sạch dữ liệu](#62-làm-sạch-dữ-liệu-data-cleaning--preprocessing) | 4 | `preprocess_stats.csv` |
 | [6.3. Trích xuất đặc trưng](#63-trích-xuất-đặc-trưng-feature-engineering) | 5 | `feature_importance.csv`, mục 7 |
 | [6.4. Mô hình hóa](#64-mô-hình-hóa-7-mô-hình--4-chính-sách-nhãn) | 6–7 | `policy_stats.csv`, `ablation_valid.csv` |
 | [6.5. Chọn mô hình và đánh giá](#65-chọn-mô-hình-và-đánh-giá-trên-valid--test) | 8–9 | `policy_selection.csv`, `selection.csv`, `results.csv`, `per_publication.csv` |
@@ -405,24 +405,42 @@ Gói `src/m3_matching/preprocessing/` làm sạch độc lập từng entry và 
 | arXiv ID | trích từ `url`, `doi`, `journal`, chuỗi thô; bỏ tiền tố `arXiv:` và hậu tố phiên bản | `arXiv:2306.01708v2`, `arxiv.org/abs/...`, DOI `10.48550/arXiv...` |
 | Câu trích dẫn | lấy các câu chứa `\cite{key}` trong cây M2 cùng ngày phiên bản đầu tiên trích dẫn entry | cung cấp ngữ cảnh và mốc thời gian cho nhóm đặc trưng ngữ cảnh |
 
-**Hình 6.3. Đặc điểm dữ liệu sau làm sạch (nhóm manual, trừ cột tên viết tắt)**
+Độ phủ dữ liệu sau làm sạch (`preprocess_stats.csv`, tỉ lệ bản ghi còn giá trị ở từng trường):
+
+| Tập | Phía | Bài | Bản ghi | Tiêu đề | Tác giả | Năm | arXiv ID | Câu trích dẫn | Ngày |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Train | entry | 3.015 | 161.970 | 91,7% | 98,9% | 98,6% | 22,9% | 98,0% | 100% |
+| Train | ứng viên | 3.015 | 75.106 | 100% | 99,99% | 99,7% | 100% | – | 99,7% |
+| Valid | entry | 10 | 461 | 99,8% | 99,8% | 98,3% | 29,7% | 99,8% | 100% |
+| Valid | ứng viên | 10 | 304 | 100% | 100% | 99,7% | 100% | – | 99,7% |
+| Test | entry | 10 | 437 | 99,8% | 99,3% | 99,5% | 17,4% | 99,8% | 100% |
+| Test | ứng viên | 10 | 259 | 100% | 100% | 99,6% | 100% | – | 99,6% |
+
+Với entry, "Ngày" là ngày của phiên bản đầu tiên trích dẫn entry; với ứng viên là ngày nộp lên arXiv.
+
+**Hình 6.3. Độ phủ các trường của entry BibTeX sau làm sạch, theo tập**
 
 ```mermaid
-%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#1E4E8C"}}}}%%
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#A9C4E8, #1E4E8C, #0B1F3A"}}}}%%
 xychart-beta
-    title "Hình 6.3 · Tỉ lệ entry / tên theo từng đặc điểm, %"
-    x-axis ["Entry ghi arXiv ID", "Entry thiếu tiêu đề", "Tên tắt (BibTeX)", "Tên tắt (references)", "Entry có câu cite"]
+    title "Hình 6.3 · Tỉ lệ entry còn giá trị ở từng trường, %"
+    x-axis ["Tiêu đề", "Tác giả", "Năm", "arXiv ID", "Câu trích dẫn"]
     y-axis "%" 0 --> 100
-    bar [24.7, 6.4, 43.5, 76.2, 99.0]
+    line [91.7, 98.9, 98.6, 22.9, 98.0]
+    line [99.8, 99.8, 98.3, 29.7, 99.8]
+    line [99.8, 99.3, 99.5, 17.4, 99.8]
 ```
+
+Ba đường, từ nhạt đến đậm: **Train**, **Valid**, **Test**.
 
 **Nhận xét**
 
-* **Chuẩn hóa tác giả theo họ là bắt buộc:** 43,5% tên trong BibTeX và 76,2% tên trong references của Semantic Scholar ở dạng viết tắt, nên so cả chuỗi tên sẽ trượt phần lớn cặp đúng. Sau chuẩn hóa, họ tác giả đầu trùng ở 93,4% đáp án manual nhưng chỉ 1,2% ứng viên sai (mục 7.3.3).
-* **Trích arXiv ID chỉ có ích ở một phần tư entry manual** (24,7%; 40,3% ở auto). Khi có, ID đúng ở 100% trường hợp, nên bước trích này phải bắt mọi biến thể (`url`, `doi`, `journal`, chuỗi thô) mà không đọc nhầm thành năm.
-* **6,4% entry manual thiếu tiêu đề** sau làm sạch (1,2% ở auto). Với các entry này, mọi đặc trưng tiêu đề bị thiếu và mô hình phải dựa vào tác giả, năm và ngữ cảnh.
-* **Ngữ cảnh từ cây M2 phủ gần hết:** 99,0% entry manual có câu trích dẫn và 100% có ngày trích dẫn, nên nhóm đặc trưng ngữ cảnh luôn tính được.
-* Năm thiếu ở 1,0% cặp đúng; khoảng 10% hàng có ít nhất một ứng viên thiếu năm hoặc ngày. Các giá trị thiếu được giữ NaN ở bước này và chỉ được điền khi huấn luyện (mục 7.4).
+* **Phía ứng viên gần như đầy đủ:** tiêu đề và arXiv ID đạt 100% vì bảng `references` chỉ giữ reference có arXiv ID và lấy tiêu đề từ Semantic Scholar; tác giả đạt 99,99–100%, năm và ngày 99,6–99,7%. Chất lượng khớp vì vậy phụ thuộc chủ yếu vào phía entry BibTeX.
+* **arXiv ID là trường thiếu nhiều nhất ở entry:** chỉ 17,4–29,7% entry ghi sẵn ID. Đặc trưng `arxiv_id_in_fields` bị thiếu ở 70–83% entry, nên mô hình phải khớp mờ bằng tiêu đề, tác giả và năm cho phần lớn dữ liệu. Đây là lý do các nhóm `no_id` và `manual_no_id` được báo cáo riêng ở mục 6.5.2.
+* **Train thiếu tiêu đề nhiều hơn hẳn:** 91,7% entry Train có tiêu đề, so với 99,8% ở Valid và Test, tức khoảng 13.400 entry Train không có tiêu đề. Một cách giải thích hợp lý: Valid/Test chỉ có 10 bài mỗi tập, một nửa là bài thủ công đã được chọn theo số entry và số ứng viên, còn Train gồm 2.990 bài tự động không qua lọc này. Với các entry này, 4 đặc trưng tiêu đề đều thiếu và mô hình phải dựa vào tác giả, năm và ngữ cảnh.
+* **Tác giả, năm và ngữ cảnh phủ đều trên 98% ở cả ba tập**, và ngày trích dẫn phủ 100%. Nhóm đặc trưng tác giả (mạnh nhất theo ablation ở mục 7.7) và nhóm ngữ cảnh luôn tính được cho gần như mọi entry.
+* **Ba tập có cấu trúc tương đương:** trung bình 53,7 / 46,1 / 43,7 entry và 24,9 / 30,4 / 25,9 ứng viên mỗi bài ở Train / Valid / Test. Khác biệt lớn nhất giữa các tập nằm ở tỉ lệ entry ghi arXiv ID (Valid 29,7% so với Test 17,4%), nên Test là tập "khó" hơn Valid về mặt có sẵn ID.
+* Chuẩn hóa tác giả theo họ là bắt buộc: 43,5% tên trong BibTeX và 76,2% tên trong references ở dạng viết tắt; sau chuẩn hóa, họ tác giả đầu trùng ở 93,4% đáp án manual nhưng chỉ 1,2% ứng viên sai (mục 7.3.3).
 
 ### 6.3. Trích xuất đặc trưng (Feature Engineering)
 
@@ -1095,7 +1113,7 @@ python -m src.m3_matching.pipeline.run_m3 \
 
 | Tham số | Ý nghĩa |
 | :--- | :--- |
-| `--models` | Danh sách mô hình cần thử (các mô hình ở mục 6.4.1; baseline luôn chạy) |
+| `--models` | Danh sách mô hình cần thử (các mô hình ở mục 5.3.7; baseline luôn chạy) |
 | `--auto-share` | ρ của chính sách B |
 | `--trees` | Số cây LightGBM |
 | `--cv-folds` | Số fold GroupKFold trên Train-thủ công (`0` = chỉ dùng Valid) |
