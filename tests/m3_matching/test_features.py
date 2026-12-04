@@ -6,26 +6,23 @@ import numpy as np
 import pytest
 
 from src.m3_matching.features import (
-    COMPOSITE_WEIGHTS,
-     _COMPOSITE_COLUMNS,
-    columns_to_mask,
     FEATURE_NAMES,
     MISSING_FILL_VALUES,
-    _dense_percentile_rank,
-    _margin_by_row,
-    _normalize_arxiv_id,
-    author_key,
     build_feature_matrix,
     build_features,
-    char_ngrams,
-    composite_score_matrix,
-    extract_arxiv_ids,
+    columns_to_mask,
     fill_missing_features,
     jaccard,
-    parse_year,
-    preprocess,
     tfidf_cosine_matrix,
     title_levenshtein,
+)
+from src.m3_matching.preprocessing import (
+    _normalize_arxiv_id,
+    author_key,
+    char_ngrams,
+    extract_arxiv_ids,
+    parse_year,
+    preprocess,
 )
 from src.schemas import Bibtex, Reference
 
@@ -220,9 +217,8 @@ def test_arxiv_id_in_raw_text_does_not_create_fake_year():
     raw = r"A. Vaswani et al. arXiv:1806.01234."
     vector = build_features(make_entry(), make_candidate(), raw_text=raw)
 
-    assert feature(vector, "has_year") == 0.0
-    assert is_nan(feature(vector, "year_match"))
     assert is_nan(feature(vector, "year_diff"))
+
 
 def test_build_features_has_one_value_per_feature_name():
     vector = build_features(make_entry(), make_candidate())
@@ -241,27 +237,17 @@ def test_identical_pair_scores_high_everywhere():
     vector = build_features(entry, candidate)
 
     assert feature(vector, "title_lev_sim") == 1.0
-    assert feature(vector, "title_word_jaccard") == 1.0
-    assert feature(vector, "title_token_set") == 1.0
+    assert feature(vector, "title_char3_jaccard") == 1.0
+    assert feature(vector, "title_containment") == 1.0
     assert feature(vector, "first_author_match") == 1.0
-    assert feature(vector, "year_match") == 1.0
     assert feature(vector, "year_diff") == 0.0
-    assert [feature(vector, f) for f in ("has_title", "has_authors", "has_year")] == [1.0] * 3
 
 
 def test_missing_data_gives_nan_before_fill():
-    # Tầng 1: build_features trả NaN thô cho feature thiếu đầu vào (để composite_score
-    # biết bỏ tín hiệu thiếu). Cờ has_* vẫn 0/1.
+    # Tầng 1: build_features trả NaN thô cho feature thiếu đầu vào; điền ở tầng 2.
     vector = build_features(make_entry(), make_candidate())
 
-    assert [feature(vector, f) for f in ("has_title", "has_authors", "has_year")] == [0.0] * 3
-    for name in (
-        "title_lev_sim", "title_word_jaccard", "title_char3_jaccard",
-        "title_token_set", "title_containment", "title_tfidf_cos",
-        "first_author_match", "author_surname_jaccard",
-        "year_match", "year_diff",
-        "arxiv_id_in_fields",
-    ):
+    for name in FEATURE_NAMES:
         assert is_nan(feature(vector, name)), name
 
 
@@ -271,7 +257,6 @@ def test_year_diff_is_scaled_and_capped():
     close = build_features(make_entry(year=2019), candidate)
     far = build_features(make_entry(year=2030), candidate)
 
-    assert feature(close, "year_match") == 0.0
     assert feature(close, "year_diff") == pytest.approx(0.4)
     assert feature(far, "year_diff") == 1.0
 
@@ -289,7 +274,7 @@ def test_arxiv_id_in_url_with_version_suffix():
 
 def test_candidate_id_normalized_via_model_construct_bypass():
     # Defense-in-depth: nếu ai đó dùng model_construct (bypass Pydantic) hoặc load
-    # parquet thuần, ref_arxiv_id có thể chứa version/prefix. _prepare_candidate phải
+    # parquet thuần, ref_arxiv_id có thể chứa version/prefix. prepare_candidate phải
     # normalize để vẫn match entry (canonical).
     entry = make_entry(journal="arXiv preprint arXiv:1706.03762")
     candidate = Reference.model_construct(
@@ -326,8 +311,9 @@ def test_different_papers_score_lower_than_same_paper():
 
     same_vector, other_vector = build_features(entry, same), build_features(entry, other)
 
-    for name in ("title_lev_sim", "title_word_jaccard", "first_author_match", "year_match"):
+    for name in ("title_lev_sim", "title_char3_jaccard", "first_author_match"):
         assert feature(same_vector, name) > feature(other_vector, name), name
+    assert feature(same_vector, "year_diff") < feature(other_vector, "year_diff")
 
 
 # ---- build_feature_matrix và TF-IDF ----
@@ -362,14 +348,9 @@ def test_feature_matrix_matches_single_pair_function():
         entry, candidate, tfidf_cosine=tensor[0, 0, FEATURE_NAMES.index("title_tfidf_cos")]
     )
 
-    # Ba cột ngữ cảnh chỉ có ở ma trận (single-pair để NaN): so sánh các cột còn lại, rồi kiểm
-    # tra riêng ma trận 1x1 cho 0.0 theo spec (pool chỉ 1 phần tử -> mặc định đứng đầu).
-    context = [FEATURE_NAMES.index(n) for n in (
-        "composite_rank_in_pool", "composite_margin", "composite_col_rank_in_paper")]
-    rest = [i for i in range(len(FEATURE_NAMES)) if i not in context]
-    # nan_ok: nhiều feature là NaN (thiếu tác giả/chuỗi thô); hai bên phải NaN đúng cùng chỗ.
-    assert tensor[0, 0, rest].tolist() == pytest.approx([single[i] for i in rest], nan_ok=True)
-    assert tensor[0, 0, context].tolist() == [0.0, 0.0, 0.0]
+    # nan_ok: nhiều feature là NaN (thiếu tác giả/chuỗi thô/ngữ cảnh); hai bên phải NaN đúng cùng chỗ.
+    assert tensor[0, 0].tolist() == pytest.approx(single, nan_ok=True)
+
 
 def test_feature_matrix_is_equivariant_to_candidate_order():
     """Đảo thứ tự candidates -> tensor đảo theo cùng hoán vị."""
@@ -500,8 +481,7 @@ def test_raw_text_supplies_year_when_entry_has_none():
 
     vector = build_features(make_entry(), candidate, raw_text="Foo. Bar. 2017.")
 
-    assert feature(vector, "has_year") == 1.0
-    assert feature(vector, "year_match") == 1.0
+    assert feature(vector, "year_diff") == 0.0
 
 
 def test_feature_matrix_uses_raw_texts_and_checks_their_length():
@@ -580,11 +560,10 @@ def test_normalize_arxiv_id(raw, expected):
 
 def test_disjoint_titles_give_zero_not_nan():
     vector = build_features(
-        make_entry(title="alpha beta gamma"), make_candidate(ref_title="delta epsilon zeta")
+        make_entry(title="aaa bbb"), make_candidate(ref_title="xyz qqq")
     )
 
-    assert feature(vector, "has_title") == 1.0
-    assert feature(vector, "title_word_jaccard") == 0.0
+    assert feature(vector, "title_char3_jaccard") == 0.0
     assert not is_nan(feature(vector, "title_lev_sim"))
 
 
@@ -594,11 +573,10 @@ def test_missing_title_only_makes_title_features_nan():
 
     vector = build_features(entry, candidate)
 
-    assert feature(vector, "has_title") == 0.0
     assert is_nan(feature(vector, "title_lev_sim"))
     assert is_nan(feature(vector, "title_containment"))
     assert feature(vector, "first_author_match") == 1.0
-    assert feature(vector, "year_match") == 1.0
+    assert feature(vector, "year_diff") == 0.0
 
 
 def test_missing_candidate_side_alone_is_enough_for_nan():
@@ -606,7 +584,6 @@ def test_missing_candidate_side_alone_is_enough_for_nan():
 
     vector = build_features(entry, make_candidate())  # ứng viên không có gì
 
-    assert [feature(vector, f) for f in ("has_title", "has_authors", "has_year")] == [0.0] * 3
     assert is_nan(feature(vector, "title_lev_sim"))
     assert is_nan(feature(vector, "first_author_match"))
     assert is_nan(feature(vector, "year_diff"))
@@ -662,20 +639,13 @@ def test_arxiv_id_feature_is_constant_across_a_row_when_the_entry_has_no_id():
     assert np.isnan(column(tensor, "arxiv_id_in_fields")).all()
 
 
-def test_flags_are_never_nan_even_for_empty_pair():
-    vector = build_features(make_entry(), make_candidate())
-
-    for name in ("has_title", "has_authors", "has_year"):
-        assert feature(vector, name) in (0.0, 1.0), name
-
-
 def test_single_pair_leaves_context_features_nan():
     entry = make_entry(title="Attention Is All You Need")
     candidate = make_candidate(ref_title="Attention Is All You Need")
 
     vector = build_features(entry, candidate)
 
-    for name in ("composite_rank_in_pool", "composite_margin", "composite_col_rank_in_paper"):
+    for name in ("ctx_title_tfidf", "ctx_author_in_text", "temporal_feasible"):
         assert is_nan(feature(vector, name)), name
 
 
@@ -683,107 +653,10 @@ def test_empty_feature_matrix_has_full_shape():
     assert build_feature_matrix([], [make_candidate()]).shape == (0, 1, len(FEATURE_NAMES))
 
 
-# ---- composite_score ----
-
-
-def test_composite_weights_sum_to_one_and_use_existing_features():
-    assert sum(COMPOSITE_WEIGHTS.values()) == pytest.approx(1.0)
-    assert set(COMPOSITE_WEIGHTS) <= set(FEATURE_NAMES)
-
-
-def test_composite_ignores_missing_signals_instead_of_penalising_them():
-    # Cùng tiêu đề, nhưng cả hai bên không có tác giả/năm: điểm vẫn phải ~1.0, không bị
-    # kéo xuống 0.75 chỉ vì thiếu tín hiệu phụ.
-    entry = make_entry(title="Attention Is All You Need")
-    candidate = make_candidate(ref_title="Attention Is All You Need")
-
-    score = composite_score_matrix(build_feature_matrix([entry], [candidate]))
-
-    assert score[0, 0] == pytest.approx(1.0)
-
-
-def test_composite_is_nan_without_title():
-    entry = make_entry(authors=["A. Vaswani"], year=2017)
-    candidate = make_candidate(ref_authors=["Ashish Vaswani"], ref_submission_date="2017-06-12")
-
-    assert np.isnan(composite_score_matrix(build_feature_matrix([entry], [candidate]))).all()
-
-
 # ---- hạng dense chuẩn hóa ----
 
 
-def test_dense_percentile_rank_best_is_zero_and_ties_share_rank():
-    ranks = _dense_percentile_rank(np.array([0.9, 0.5, 0.5, 0.1]))
-
-    np.testing.assert_allclose(ranks, [0.0, 1 / 3, 1 / 3, 2 / 3])
-
-
-def test_dense_percentile_rank_nan_is_worst_and_denominator_is_pool_size():
-    # n = 3: ô NaN -> 1.0 (tệ nhất); hai ô hợp lệ có dense rank 1, 2 -> 0/2 và 1/2.
-    ranks = _dense_percentile_rank(np.array([0.9, np.nan, 0.1]))
-
-    np.testing.assert_allclose(ranks, [0.0, 1.0, 0.5])
-
-
-@pytest.mark.parametrize(
-    ("scores", "expected"),
-    [
-        ([0.7], [0.0]),  # pool chỉ 1 phần tử: mặc định đứng đầu
-        ([0.7, np.nan], [0.0, 1.0]),  # một điểm hợp lệ duy nhất vẫn đứng đầu
-        ([np.nan, np.nan], [1.0, 1.0]),  # không tính được: tệ nhất, không phải NaN
-        ([np.nan], [1.0]),
-        ([], []),
-    ],
-)
-def test_dense_percentile_rank_never_returns_nan(scores, expected):
-    ranks = _dense_percentile_rank(np.array(scores, dtype=float))
-
-    np.testing.assert_allclose(ranks, expected)
-
-
-def test_dense_percentile_rank_treats_float_noise_as_tie():
-    ranks = _dense_percentile_rank(np.array([0.3, 0.1 + 0.2, 0.1]))
-
-    assert ranks[0] == ranks[1] == 0.0
-
-def test_dense_percentile_rank_valid_cell_is_better_than_nan_even_if_score_is_low():
-    ranks = _dense_percentile_rank(np.array([0.9, 0.1, np.nan, np.nan, np.nan]))
-
-    np.testing.assert_allclose(ranks, [0.0, 0.25, 1.0, 1.0, 1.0])
-    assert ranks[1] < ranks[2]  # có dữ liệu (dù kém) luôn tốt hơn thiếu dữ liệu
-
-
-def test_dense_percentile_rank_single_cell_is_zero_if_valid_and_one_if_missing():
-    assert _dense_percentile_rank(np.array([0.7])).tolist() == [0.0]
-    assert _dense_percentile_rank(np.array([np.nan])).tolist() == [1.0]
-
-
-def test_dense_percentile_rank_all_ties_share_best_rank():
-    np.testing.assert_allclose(_dense_percentile_rank(np.array([0.2, 0.2, 0.2])), [0.0] * 3)
-
-
-# ---- margin theo hàng ----
-
-
-def test_margin_is_positive_for_winner_and_negative_for_others():
-    margin = _margin_by_row(np.array([[0.9, 0.5, 0.2]]))
-
-    np.testing.assert_allclose(margin, [[0.4, -0.4, -0.7]])
-
-
-def test_margin_is_zero_for_tied_winners():
-    margin = _margin_by_row(np.array([[0.8, 0.8, 0.1]]))
-
-    np.testing.assert_allclose(margin, [[0.0, 0.0, -0.7]])
-
-
-def test_margin_is_zero_for_nan_cells_and_rows_without_competitors():
-    margin = _margin_by_row(np.array([[0.9, np.nan, 0.5], [0.4, np.nan, np.nan]]))
-
-    np.testing.assert_allclose(margin, [[0.4, 0.0, -0.4], [0.0] * 3])
-
-
-# ---- ba feature ngữ cảnh trên một bài hoàn chỉnh ----
+# ---- bài nhỏ dùng chung ----
 
 
 def make_small_paper():
@@ -799,71 +672,6 @@ def make_small_paper():
         ),
     ]
     return entries, candidates
-
-
-def test_context_features_put_true_candidate_first_in_row_and_column():
-    entries, candidates = make_small_paper()
-
-    tensor = build_feature_matrix(entries, candidates)
-
-    row_rank = column(tensor, "composite_rank_in_pool")
-    margin = column(tensor, "composite_margin")
-    col_rank = column(tensor, "composite_col_rank_in_paper")
-    assert [row_rank[0, 1], row_rank[1, 2]] == [0.0, 0.0]  # đúng cặp: hạng 0 theo hàng
-    assert margin[0, 1] > 0 > margin[0, 0]
-    assert margin[1, 2] > 0 > margin[1, 0]
-    assert [col_rank[0, 1], col_rank[1, 2]] == [0.0, 0.0]  # và cũng hạng 0 theo cột
-    assert col_rank[1, 1] == 1.0  # entry b là entry khớp tệ hơn cho ref "Attention"
-
-
-def test_context_features_are_neutral_for_a_paper_with_one_entry_or_one_candidate():
-    entries, candidates = make_small_paper()
-
-    one_entry = build_feature_matrix(entries[:1], candidates)
-    one_candidate = build_feature_matrix(entries, candidates[:1])
-
-    # m = 1: hạng theo cột mặc định 0.0; n = 1: hạng theo hàng 0.0 và margin 0.0.
-    assert (column(one_entry, "composite_col_rank_in_paper") == 0.0).all()
-    assert not np.isnan(column(one_entry, "composite_rank_in_pool")).any()
-    assert (column(one_candidate, "composite_rank_in_pool") == 0.0).all()
-    assert (column(one_candidate, "composite_margin") == 0.0).all()
-
-
-def test_context_features_for_entry_without_title_follow_kiet_spec():
-    entries, candidates = make_small_paper()
-    entries.append(make_entry(citation_key="c"))  # không có tiêu đề
-
-    tensor = build_feature_matrix(entries, candidates)
-
-    # Thiếu tiêu đề: hạng (hàng và cột) = 1.0 tệ nhất, margin = 0.0 trung tính, không NaN.
-    assert (column(tensor, "composite_rank_in_pool")[2] == 1.0).all()
-    assert (column(tensor, "composite_col_rank_in_paper")[2] == 1.0).all()
-    assert (column(tensor, "composite_margin")[2] == 0.0).all()
-    for name in ("composite_rank_in_pool", "composite_margin", "composite_col_rank_in_paper"):
-        assert not np.isnan(column(tensor, name)).any(), name
-
-
-def test_context_rank_ignores_candidates_without_title():
-    entries, candidates = make_small_paper()
-    candidates[0] = make_candidate(ref_arxiv_id="1810.04805")  # ứng viên thiếu tiêu đề
-
-    tensor = build_feature_matrix(entries[:1], candidates)
-
-    row_rank = column(tensor, "composite_rank_in_pool")[0]
-    assert row_rank[0] == 1.0  # ứng viên thiếu tiêu đề: tệ nhất
-    # n = 3 nên mẫu số là 2: ứng viên hợp lệ tốt nhất 0/2, kém hơn 1/2 (vẫn tốt hơn ô thiếu).
-    assert row_rank[1] == 0.0 and row_rank[2] == 0.5
-
-
-def test_identical_candidate_titles_get_identical_context_features():
-    entries, candidates = make_small_paper()
-    candidates.append(make_candidate(ref_arxiv_id="1706.03763", ref_title="Attention is all you need"))
-
-    tensor = build_feature_matrix(entries[:1], candidates)
-
-    row_rank = column(tensor, "composite_rank_in_pool")[0]
-    assert row_rank[1] == row_rank[3] == 0.0
-    assert column(tensor, "composite_margin")[0, 1] == 0.0  # hòa nhất: không "áp đảo"
 
 
 # ---- fill_missing_features (tầng 2: điền NaN theo ý nghĩa từng feature) ----
@@ -936,41 +744,18 @@ def test_build_feature_matrix_fill_missing_flag():
     assert column(filled, "title_lev_sim")[0, 1] == column(raw, "title_lev_sim")[0, 1]
 
 
-def test_composite_columns_are_computed_before_filling_not_after():
-    # Entry và ứng viên cùng tiêu đề, không có tác giả/năm. Nếu điền (ví dụ 0.5) TRƯỚC khi
-    # tính composite thì tác giả/năm "giả" sẽ làm điểm lệch khỏi 1.0; điền SAU thì không.
-    entries = [make_entry(title="Attention Is All You Need")]
-    candidates = [make_candidate(ref_title="Attention Is All You Need")]
-
-    raw = build_feature_matrix(entries, candidates)
-    filled = build_feature_matrix(entries, candidates, fill_missing=True)
-
-    assert composite_score_matrix(raw)[0, 0] == pytest.approx(1.0)
-    assert composite_score_matrix(filled)[0, 0] != pytest.approx(1.0)  # bằng chứng cho thứ tự
-    for name in ("composite_rank_in_pool", "composite_margin", "composite_col_rank_in_paper"):
-        np.testing.assert_array_equal(column(filled, name), column(raw, name))
-
-
-def test_fill_values_of_flags_and_context_follow_spec():
-    assert MISSING_FILL_VALUES["has_title"] == 0.0
-    assert MISSING_FILL_VALUES["composite_rank_in_pool"] == 1.0
-    assert MISSING_FILL_VALUES["composite_margin"] == 0.0
-    assert MISSING_FILL_VALUES["composite_col_rank_in_paper"] == 1.0
-
-
 # ---- giá trị điền: điểm giống thì 0.0, khoảng cách năm thì giữa dải ----
 
 SIMILARITY_FEATURES = (
     "arxiv_id_in_fields",
     "title_lev_sim",
-    "title_word_jaccard",
     "title_char3_jaccard",
-    "title_token_set",
     "title_containment",
     "title_tfidf_cos",
     "first_author_match",
     "author_surname_jaccard",
-    "year_match",
+    "ctx_title_tfidf",
+    "ctx_author_in_text",
 )
 
 
@@ -984,8 +769,12 @@ def test_year_diff_is_filled_midrange_because_zero_means_same_year():
     assert MISSING_FILL_VALUES["year_diff"] == 0.5
 
 
+def test_temporal_feasible_is_filled_midrange_because_both_ends_are_evidence():
+    assert MISSING_FILL_VALUES["temporal_feasible"] == 0.5
+
+
 def test_every_fill_value_lies_in_the_range_of_its_feature():
-    # Mọi feature (trừ margin có thể âm) nằm trong [0, 1]; giá trị điền không được vượt dải.
+    # Mọi feature nằm trong [0, 1]; giá trị điền không được vượt dải.
     for name, value in MISSING_FILL_VALUES.items():
         assert 0.0 <= value <= 1.0, name
 
@@ -1007,21 +796,8 @@ def test_filled_missing_title_never_outranks_a_candidate_with_a_title():
     assert similarity[0] < similarity[1] < similarity[2]
     assert np.argsort(-similarity).tolist() == [2, 1, 0]  # thiếu tiêu đề xếp cuối
 
-def test_columns_to_mask_adds_composite_when_rule_uses_a_composite_signal():
-    cols = columns_to_mask(["title_lev_sim"])
-    assert {"composite_rank_in_pool", "composite_margin", "composite_col_rank_in_paper"} <= set(cols)
-
-
-def test_columns_to_mask_does_not_add_composite_for_independent_signal():
-    # arxiv_id_in_fields không nằm trong COMPOSITE_WEIGHTS -> không cần che composite.
+def test_columns_to_mask_returns_only_the_rule_features():
     assert columns_to_mask(["arxiv_id_in_fields"]) == ["arxiv_id_in_fields"]
-
-@pytest.mark.parametrize("name", list(COMPOSITE_WEIGHTS))
-def test_columns_to_mask_handles_every_composite_signal(name):
-    # Mọi tín hiệu gốc của composite đều phải kéo theo cả ba cột composite_*.
-    cols = set(columns_to_mask([name]))
-    assert set(_COMPOSITE_COLUMNS) <= cols
-
 
 def test_columns_to_mask_empty_input_returns_empty():
     assert columns_to_mask([]) == []
@@ -1036,6 +812,7 @@ def test_columns_to_mask_rejects_unknown_feature():
         columns_to_mask(["typo_feature_xyz"])
 
 
-def test_columns_to_mask_year_diff_does_not_trigger_composite():
-    # year_diff KHÔNG nằm trong COMPOSITE_WEIGHTS (chỉ year_match nằm) -> không che composite.
-    assert columns_to_mask(["year_diff"]) == ["year_diff"]
+def test_columns_to_mask_keeps_input_order():
+    assert columns_to_mask(["year_diff", "title_lev_sim"]) == ["year_diff", "title_lev_sim"]
+
+

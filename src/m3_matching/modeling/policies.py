@@ -1,0 +1,77 @@
+"""Chính sách dùng nhãn khi huấn luyện (A, B, C, D) và feature cần che theo luật gán nhãn tự động.
+
+Nhãn auto đặt trọng số theo tỉ phần ρ (tổng auto = ρ × tổng manual) vì auto nhiều gấp ~100 lần manual;
+Policy D che thêm feature tiêu đề ở entry do luật tiêu đề gán để mô hình không học lại luật.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+#: Tên luật regex ID arXiv của ``labeling.auto_label`` (giữ bằng chuỗi để không kéo rapidfuzz vào).
+ARXIV_RULE = "arxiv_in_url"
+
+#: Luật gán nhãn tự động -> feature định nghĩa trùng luật, che (NaN) khi train ở B, C, D.
+RULE_MASK_FEATURES: dict[str, list[str]] = {ARXIV_RULE: ["arxiv_id_in_fields"]}
+
+#: 4 feature tiêu đề (của entry): Policy D che cả nhóm.
+#: ``ctx_title_tfidf`` không nằm ở đây vì nó so câu cite với tiêu đề ứng viên, không dùng tiêu đề của entry.
+TITLE_FEATURES: tuple[str, ...] = (
+    "title_lev_sim",
+    "title_char3_jaccard",
+    "title_containment",
+    "title_tfidf_cos",
+)
+
+#: ρ mặc định của Policy B; C và D luôn dùng ρ = 1.0 (auto nặng ngang manual).
+DEFAULT_AUTO_SHARE: tuple[float, ...] = (0.5,)
+
+
+def is_title_rule(rule: str | None) -> bool:
+    """Luật gán nhãn dựa trên độ giống tiêu đề (``title_lev_compact>=1.00|any``, ``title_lev>=0.90|...``)."""
+    return bool(rule) and str(rule).startswith("title_")
+
+
+@dataclass(frozen=True)
+class TrainPolicy:
+    """Cách dùng nhãn khi fit.
+
+    ``auto_share`` (ρ): tổng trọng số entry auto / tổng trọng số entry manual trong batch train.
+    """
+
+    name: str  # A | B | C | D
+    include_auto_matched: bool = False
+    auto_share: float = 1.0
+    mask_rule_features: bool = False
+    mask_title_rules: bool = False
+
+    @property
+    def label(self) -> str:
+        return f"B(ρ={self.auto_share:g})" if self.name == "B" else self.name
+
+    def mask_columns(self, rule: str | None) -> list[str]:
+        """Feature gốc cần che cho một entry auto gán bởi ``rule``."""
+        if not self.mask_rule_features or not rule:
+            return []
+        if rule in RULE_MASK_FEATURES:
+            return list(RULE_MASK_FEATURES[rule])
+        if self.mask_title_rules and is_title_rule(rule):
+            return list(TITLE_FEATURES)
+        return []
+
+
+def policy_grid(auto_share: Sequence[float] = DEFAULT_AUTO_SHARE) -> list[TrainPolicy]:
+    """Lưới chính sách xếp từ đơn giản đến phức tạp (thứ tự dùng cho quy tắc 1-SE).
+
+    A: chỉ manual; B(ρ): + auto, che feature trùng luật URL; C: như B với ρ = 1; D: như C, che thêm
+    4 feature tiêu đề ở entry do luật tiêu đề gán (so D với C để biết mô hình có học lại luật không).
+    """
+    grid = [TrainPolicy("A")]
+    for s in auto_share:
+        if s != 1.0:
+            grid.append(TrainPolicy("B", include_auto_matched=True, auto_share=s, mask_rule_features=True))
+    grid.append(TrainPolicy("C", include_auto_matched=True, auto_share=1.0, mask_rule_features=True))
+    grid.append(TrainPolicy("D", include_auto_matched=True, auto_share=1.0, mask_rule_features=True,
+                            mask_title_rules=True))
+    return grid
