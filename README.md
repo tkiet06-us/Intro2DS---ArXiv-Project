@@ -4,6 +4,9 @@
 >
 > 🔗 Trang môn học: <https://hcmus-cs-ta.github.io/lab-book/intro-ds/>         
 > 🔗 Drive đồ án: <https://drive.google.com/drive/u/0/folders/1ePIykL0AaKSXwHjYAjUykROtzT1lmxoP>
+> 🔗 Báo cáo (Jupyter Book): <https://uynnhi0317.github.io/ArXiv-Project-Book/>
+> 🔗 Repo báo cáo: <https://github.com/uynnhi0317/ArXiv-Project-Book>
+
 
 ---
 
@@ -70,7 +73,7 @@ Mỗi tham khảo trong bài báo thường là một chuỗi chữ lộn xộn,
 flowchart TD
     subgraph M1["M1 - Discovery và Crawling"]
         A["Discovery qua API<br/>resolve ID được giao<br/>và mọi version"] --> B["Tải source<br/>tar.gz hoặc gz"]
-        B --> C["Giải nén,<br/>chỉ giữ .tex và .bib,<br/>giữ nguyên lệnh figure"]
+        B --> C["Giải nén,<br/>chỉ giữ .tex, .bib và .bbl,<br/>giữ nguyên lệnh figure"]
         C --> D["metadata.json"]
         A --> E["Semantic <br> Scholar API"]
         E --> F["references.json"]
@@ -109,21 +112,23 @@ Có IDD:        M1 ──────────────────►
 
 **② Repo không chứa dữ liệu thật.** Mã nguồn nằm trên GitHub, còn 25.000 bài thật nằm trên Google Drive chung hoặc Hugging Face Private (xem [mục 12](#-12-quản-lý-dữ-liệu)).
 
-**③ Báo cáo Jupyter Book ở repo riêng** (`book-repo/`). Pipeline chỉ xuất file thống kê nhẹ `summary_stats.json` để commit sang đó; Notebook trong Book đọc file này và vẽ biểu đồ khi build trên GitHub Actions.
+**③ Báo cáo Jupyter Book ở repo riêng** ([ArXiv-Project-Book](https://github.com/uynnhi0317/ArXiv-Project-Book)). Pipeline chỉ xuất các file thống kê nhẹ (`summary_stats_<name>.json`, `profile_m1_<name>.json`, ...); các file này được copy sang thư mục `m1_data/` của repo báo cáo, notebook trong Book đọc chúng và vẽ biểu đồ khi build trên GitHub Actions.
+
 
 ### 1.3 Luồng dữ liệu chi tiết
 
 **Step 1 – M1: Discovery & Crawling**
 1. Discovery (P1-00): dùng **arXiv API với `id_list`** để resolve các ID được giao và tìm **đủ mọi version** (v1, v2, …, vN) của từng bài; trích `v1_date`, `latest_version_date` và metadata cơ bản. arXiv API, OAI-PMH và Kaggle dataset chỉ là **"toolbox"** tham khảo, **không phải việc cần so sánh hay chọn**. Vẫn **đo tổng thời gian discovery** để đưa vào báo cáo M1.
 2. Tải **mọi version** (v1, v2, …) qua `export.arxiv.org/src/{id}v{n}`.
-3. Nhận diện `.tar.gz` và `.gz` đơn (chứa `.tex`); **chỉ extract `.tex` và `.bib`** từ gói nguồn, file ảnh **không bao giờ** vào corpus; **giữ nguyên** `\begin{figure}` / `\includegraphics` trong `.tex`; ghi log `size_before` (gói nguồn tải về) / `size_after` (sau khi chỉ giữ `.tex`/`.bib`).
-4. Bài chỉ có PDF/Word → giữ **record rỗng** (thư mục version rỗng) và ghi log lỗi.
-5. Gọi Semantic Scholar lấy danh sách tham khảo (kèm `paperId`, `authors`, `year`, `publicationDate`, `venue` cho `ref_s2_id`, `ref_authors`, `ref_submission_date`), lưu trữ cục bộ đầy đủ và chỉ **lọc theo arXiv ID khi xuất bảng `references` Parquet**.
+3. Nhận diện `.tar.gz` và `.gz` đơn (chứa `.tex`); **chỉ extract `.tex`, `.bib` và `.bbl`** (`.bbl` là phần nâng cao đã được giảng viên đồng ý, để M2 trích `\bibitem` khi bài không có `.bib`); file ảnh và mọi loại khác **không bao giờ** vào corpus; **giữ nguyên** `\begin{figure}` / `\includegraphics` trong `.tex`; ghi log `size_before` (gói nguồn tải về) / `size_after` (sau khi lọc). Gói chỉ có `.bib`/`.bbl` mà không có `.tex` được coi là **record rỗng** (`no_tex`).
+4. **Chỉ giữ file nguồn:** `.tex` và `.bib` (giữ thêm `.bbl` như phần nâng cao đã được giảng viên đồng ý); file ảnh không bao giờ vào corpus; **giữ nguyên** `\begin{figure}` và `\includegraphics` trong `.tex`.
+5. Gọi Semantic Scholar **theo lô** (`POST /paper/batch`; `--s2_batch`, mặc định 100 bài/lô) để lấy danh sách tham khảo (`paperId`, `authors`, `year`, `publicationDate`, `venue`, `externalIds`), lưu cục bộ đầy đủ và chỉ **lọc theo arXiv ID khi xuất bảng `references` Parquet**. Bài có quá nhiều tham khảo trong một lô thì tự chuyển sang `GET .../references` có phân trang để không mất dữ liệu. Crawl arXiv và gọi S2 chạy **song song**.
 6. Hỗ trợ CLI độc lập `--id_start --id_end` và **Checkpoint/Resume** (chạy lại sẽ tiếp tục từ chỗ dừng).
-7. **Profiler** đo xuyên suốt: RAM đỉnh & RAM trung bình, đĩa max, time/bài, `n_refs` & `n_refs_co_arxiv_id`, dung lượng output cuối, tổng thời gian discovery → xuất vào `summary_stats.json` cho báo cáo M1.
+7. **Profiler** đo xuyên suốt: RAM đỉnh & RAM trung bình, đĩa max, time/bài, `n_refs` & `n_refs_co_arxiv_id`, **tỷ lệ thành công khi crawl reference metadata (S2 có trả dữ liệu)**, dung lượng output cuối, tổng thời gian discovery → xuất vào `reports/summary_stats_<name>.json` cho báo cáo M1.
+
 
 **Step 2 – M2: Hierarchical Parsing**
-1. **Multi-file Resolver**: tìm file `.tex` chính, lần theo `\input{}` / `\include{}` để ghép toàn bộ nội dung.
+1. **Multi-file Resolver**: gốc xuất bản là file `.tex` chứa `\documentclass`; lần theo `\input{}` / `\include{}` **bắc cầu** (lệnh đã bị comment thì coi là văn bản thường, không phải include; độ sâu tối đa `m2.max_include_depth`). Các file đạt được từ gốc là đường biên dịch; file còn lại trong thư mục nguồn là file phụ, **bỏ qua**.
 2. **LaTeX Cleanup & Math Normalization** (xóa `\centering`, `[htpb]`…; chuẩn hóa toán): chạy **TRƯỚC** khi dedup.
 3. **Hierarchy Tree**: dựng cây Chapter → Section → Subsection → … với thuộc tính `kind` (`document`, `heading`, `itemize`, `item`, `sentence`, `formula`, `figure`).
 4. **BibTeX Extractor**: trích `\bibitem` thành `refs.bib`, chuẩn hóa trường.
@@ -142,12 +147,13 @@ Có IDD:        M1 ──────────────────►
 | Nhóm | Công cụ | Dùng để |
 |---|---|---|
 | Ngôn ngữ | **Python 3.11** | Toàn bộ pipeline |
-| Crawling | `arxiv` (`id_list`), `requests`; `sickle` (OAI-PMH, tùy chọn) | Discovery & tải source |
-| Dữ liệu | `pandas`, `numpy`, `pyarrow` | Xử lý bảng, ghi Parquet |
+| Crawling | `arxiv` (`id_list`), `requests`, `feedparser`; `sickle` (OAI-PMH, tùy chọn) | Discovery & tải source |
+| Dữ liệu | `pandas`, `numpy`, `pyarrow`, `pyyaml`, `python-dotenv`, `tqdm` | Xử lý bảng, ghi Parquet, đọc config/.env |
 | Schema | `pydantic` v2 | Khai báo & kiểm tra kiểu dữ liệu |
 | Parsing | `re` (regex), `bibtexparser` | Phân tích LaTeX/BibTeX |
-| ML | `scikit-learn`, `rapidfuzz` | TF-IDF, Levenshtein, Ranking |
+| ML | `scikit-learn`, `rapidfuzz`, `lightgbm`, `openpyxl` | TF-IDF, Levenshtein, Ranking, phiếu gán nhãn tay |
 | Giám sát | `psutil` | Đo RAM, đĩa, thời gian |
+| Cấu hình | pyyaml, python-dotenv | Đọc config.yaml và .env |
 | Hosting | `huggingface_hub` | Upload dataset |
 | Báo cáo | `jupyter-book` + GitHub Pages | Báo cáo M1, M2 |
 | Chất lượng | `pytest`, `pytest-cov`, `ruff` | Test & kiểm tra style |
@@ -161,8 +167,8 @@ Có IDD:        M1 ──────────────────►
 ```
 Intro2DS---ArXiv-Project/
 ├── README.md                    # Tài liệu này
+├── HUONG_DAN_CHAY.md            # Hướng dẫn chạy M2 trên dữ liệu thật (tải từ Drive)
 ├── CONTRIBUTING.md              # Quy tắc đóng góp
-├── requirements.txt             # Thư viện Python
 ├── pytest.ini                   # Cấu hình pytest
 ├── .env.example                 # Mẫu biến môi trường (copy thành .env)
 ├── .gitignore                   # Chặn data thật, secrets, cache
@@ -171,41 +177,91 @@ Intro2DS---ArXiv-Project/
 │   └── config.yaml              # Tham số: delay, retry, đường dẫn, top_k
 │
 ├── src/                         # ★ Mã nguồn chính
-│   ├── main.py                  # Pipeline Runner (CLI)                    [P3-01]
+│   ├── main.py                  # Pipeline Runner (CLI): --stage m1 | m2 | all [P3-01]
 │   ├── schemas.py               # Pydantic schema + schema Parquet 6 bảng  [P1-02]
+│   ├── requirements.txt         # Thư viện Python (pip install -r src/requirements.txt)
 │   ├── common/
 │   │   ├── ids.py               # Kiểm tra arXiv ID, đổi ID <-> tên folder [P1-02]
 │   │   └── utils_io.py          # Checkpoint, đọc/ghi JSON, logging
+│   ├── main.py                  # Pipeline Runner (CLI): --stage m1 | m2 | all [P3-01]
+│   ├── schemas.py               # Pydantic schema + schema Parquet 6 bảng       [P1-02]
+│   ├── common/
+│   │   ├── ids.py               # Kiểm tra arXiv ID, đổi ID <-> tên folder       [P1-02]
+│   │   └── utils_io.py          # Checkpoint, đọc/ghi JSON, logging
 │   ├── m1_crawling/
-│   │   ├── discovery.py         # Resolve ID qua API (id_list), liệt kê version [P1-00]
-│   │   ├── crawler.py           # Tải source arXiv                         [P2-01]
-│   │   ├── s2_api.py            # Semantic Scholar → references.json       [P2-02]
-│   │   └── profiler.py          # Đo RAM đỉnh/TB, đĩa, time, size output    [P2-02]
+│   │   ├── run_m1.py            # Runner M1: discovery + crawl arXiv + S2 song song
+│   │   ├── profiler.py          # Đo RAM đỉnh/TB, đĩa, thời gian                [P2-02]
+│   │   ├── discovery/           # Resolve ID (API id_list + snapshot Kaggle)    [P1-00]
+│   │   ├── crawl/               # Điều phối tải theo version, checkpoint/resume [P2-01]
+│   │   ├── fetch/               # Tải HTTP lịch sự: 1 kết nối, >= 3 s, Range, bỏ body PDF
+│   │   ├── extract/             # Giải nén an toàn, chỉ giữ .tex/.bib/.bbl
+│   │   ├── s2/                  # Semantic Scholar (POST /paper/batch)          [P2-02]
+│   │   └── pipeline/            # Ghép các bước M1, xuất báo cáo
 │   ├── m2_parsing/
-│   │   ├── latex_parser.py      # Multi-file Resolver                      [P2-03]
-│   │   ├── tree_builder.py      # Dựng hierarchy.json                      [P2-03]
-│   │   ├── latex_cleanup.py     # Dọn LaTeX, chuẩn hóa toán                [P2-05]
-│   │   ├── bibtex_extractor.py  # \bibitem → refs.bib                      [P2-04]
-│   │   └── dedup.py             # Dedup BibTeX + full-text                 [P2-04]
+│   │   ├── run_m2.py            # Runner M2 độc lập
+│   │   ├── tex/                 # Multi-file Resolver, LaTeX Cleanup, Math Normalization [P2-03, P2-05]
+│   │   ├── tree/                # Dựng cây phân cấp, tách câu                   [P2-03]
+│   │   ├── bibtex/              # \bibitem / .bib / .bbl -> BibTeX entry        [P2-04]
+│   │   ├── dedup/               # Dedup BibTeX + dedup full-text giữa các version [P2-04]
+│   │   ├── pipeline/            # Checkpoint, worker song song, báo cáo M2
+│   │   └── notebooks/           # benchmark.ipynb (đã xóa output)
 │   └── m3_matching/
-│       ├── features.py          # Tiền xử lý & đặc trưng                   [P2-06]
-│       ├── matching_model.py    # Mô hình ranking                          [P2-06]
-│       ├── train.py             # Huấn luyện + xuất predictions            [P4-01]
-│       ├── evaluate.py          # Tính MRR                                 [P4-01]
-│       └── export_parquet.py    # Xuất 6 bảng + upload HF                  [P4-02]
+│       ├── 
+│       ├── 
+│       ├── 
+│       ├── 
+│       └── 
 │
-├── tests/                       # Script sinh mock, mock data và unit test
-│   ├── make_mock.py             # Sinh mock data (dạng làm việc + Parquet) [P1-02]
-│   ├── fetch_real_samples.py    # Tải 2-3 bài thật mẫu từ arXiv            [P1-02]
-│   ├── mock_data/               # Mock nhỏ sinh bởi make_mock.py (ĐƯỢC commit)
-│   │   ├── <yymm-id>/           # Mỗi bài một folder: v1/, v2/, metadata.json,
-│   │   │                        #   references.json, hierarchy.json, refs.bib
-│   │   ├── parquet/             # 6 bảng Parquet: parquet/<table>/part-000.parquet
-│   │   └── real/                # Bài thật do fetch_real_samples.py tải (KHÔNG commit)
-│   ├── common/                  # Chứa các file unit test (test_schemas, test_utils_io, test_make_mock...)
-│   ├── m1_crawling/             # Unit test cho module M1
-│   ├── m2_parsing/              # Unit test cho module M2
-│   └── m3_matching/             # Unit test cho module M3
+├── tests/                          # Unit test (cấu trúc phản chiếu src/), mock data, script sinh mock
+│   ├── __init__.py
+│   ├── make_mock.py                # Sinh mock data (dạng làm việc + Parquet)          [P1-02]
+│   ├── fetch_real_samples.py       # Tải 2-3 bài thật mẫu từ arXiv (KHÔNG commit bài tải về)
+│   ├── test_main.py                # Test Pipeline Runner src/main.py (--stage m1/m2/all)
+│   │
+│   ├── mock_data/                  # Mock nhỏ sinh bởi make_mock.py (ĐƯỢC commit)
+│   │   ├── mock_paper.json
+│   │   ├── 2310-12345/             # Bài mẫu nhiều version: v1/, v2/, metadata.json,
+│   │   ├── 2401-00001/             #   references.json, hierarchy.json, refs.bib
+│   │   ├── 2402-99999/             # Bài chỉ có metadata + references (không có nguồn)
+│   │   ├── hep-th_9901001/         # Bài cũ (định dạng ID archive/YYMMNNN)
+│   │   └── parquet/                # Mock Parquet: parquet/<bảng>/part-000.parquet
+│   │                               #   (papers, paper_references, elements, element_parents,
+│   │                               #    bibtex_entries, predictions, sources)
+│   │
+│   ├── common/                     # Test cho src/common và schema
+│   │   ├── test_ids.py             # Kiểm tra arXiv ID, đổi ID <-> tên folder
+│   │   ├── test_schemas.py         # Pydantic schema + schema Parquet
+│   │   ├── test_utils_io.py        # Checkpoint, đọc/ghi JSON
+│   │   └── test_make_mock.py       # Script sinh mock chạy đúng
+│   │
+│   ├── m1_crawling/                # Test cho M1
+│   │   ├── helpers.py              # Hàm dùng chung (giả lập response, dựng gói nguồn mẫu)
+│   │   ├── test_crawler.py         # Tải theo version, checkpoint/resume, record rỗng
+│   │   ├── test_m1_optimization.py # Tải spool + giải nén nền, Range, bỏ body PDF
+│   │   ├── test_s2_api.py          # Semantic Scholar: batch, fallback, 429/retry
+│   │   ├── test_profiler.py        # Đo RAM đỉnh/TB, đĩa, thời gian
+│   │   └── test_run_m1.py          # Runner run_m1.py
+│   │
+│   ├── m2_parsing/                 # Test cho M2
+│   │   ├── test_latex_parser.py    # Multi-file Resolver (\input, \include, file gốc)
+│   │   ├── test_latex_cleanup.py   # Dọn LaTeX, chuẩn hóa toán
+│   │   ├── test_tree_builder.py    # Dựng cây phân cấp, tách câu
+│   │   ├── test_bibtex_extractor.py# \bibitem / .bib / .bbl -> BibTeX
+│   │   ├── test_dedup.py           # Dedup BibTeX (Field Union, đổi \cite) + full-text
+│   │   └── test_run_m2.py          # Runner run_m2.py, checkpoint, worker
+│   │
+│   └── m3_matching/                # Test cho M3 (bạn phụ trách M3 xác nhận mô tả)
+│       ├── conftest.py             # Fixture dùng chung
+│       ├── synth.py                # Sinh dữ liệu giả cho test
+│       ├── test_raw_loader.py      # Đọc dữ liệu thô đầu vào
+│       ├── test_preprocessing.py   # Làm sạch văn bản, chuẩn bị bài song song
+│       ├── test_features.py        # Đặc trưng (Levenshtein, Jaccard, TF-IDF, ...)
+│       ├── test_auto_label.py      # Gán nhãn tự động
+│       ├── test_split.py           # Chia Train / Valid / Test
+│       ├── test_matching_model.py  # Mô hình xếp hạng
+│       ├── test_train_eval.py      # Huấn luyện + đánh giá
+│       ├── test_evaluate.py        # Tính MRR
+│       └── test_run_m3.py          # Runner M3
 │
 ├── docs/                        # Tài liệu thiết kế (spec)
 │   ├── discovery_report.md      # Báo cáo discovery: số version, thời gian [P1-00]
@@ -215,16 +271,20 @@ Intro2DS---ArXiv-Project/
 ├── data/                        # ⚠ Nội dung bị gitignore (chỉ giữ .gitkeep)
 │   ├── raw/  processed/  labels/  sources/
 │
-├── reports/                     # Benchmark JSON, poster A2
-├── scripts/setup_dev.sh         # Cài môi trường một lệnh (Linux/macOS)
+├── reports/                     # (tự sinh khi chạy, KHÔNG commit) summary_stats_<name>.json,
+│                                #   summary_stats_m2_<name>.json, profile_m1_<name>.json,
+│                                #   crawl_failures_<name>.json, s2_failures_<name>.json
 └── .github/
     ├── pull_request_template.md # Mẫu mô tả PR
     └── workflows/ci.yml         # CI: ruff + pytest
 ```
 
-> 📌 **Thư mục theo từng bài báo** (đầu ra của M1/M2, dự kiến): `data/processed/<yymm-id>/` chứa `metadata.json`, `references.json`, `hierarchy.json`, `refs.bib`… (tên `yymm-id`, ví dụ `2506-00788`; bài cũ như `hep-th/9901001` được giữ theo quy ước của đề).
+> **Thư mục theo từng bài báo** (đầu ra của M1/M2, dự kiến): `data/processed/<yymm-id>/` chứa `metadata.json`, `references.json`, `hierarchy.json`, `refs.bib`… (tên `yymm-id`, ví dụ `2506-00788`; bài cũ như `hep-th/9901001` được giữ theo quy ước của đề).
 
-> 🔖 `.gitkeep` là file rỗng giúp Git giữ lại thư mục trống (Git không theo dõi thư mục rỗng).
+> `.gitkeep` là file rỗng giúp Git giữ lại thư mục trống (Git không theo dõi thư mục rỗng).
+
+> Về `.bbl`: giảng viên đã xác nhận giữ `.bbl` là phần **nâng cao**, được phép nếu giải thích hợp lý. Khi viết lại README mục 1.3 (bước 3) và mục 16 (điểm 4), ghi: "chỉ extract `.tex` và `.bib`; ngoài ra giữ thêm `.bbl` để M2 trích `\bibitem` khi bài không có `.bib`" và nêu lý do này trong báo cáo M1. (KIỂM TRA: lý do đúng với cách M2 dùng `.bbl` trong code.)
+
 
 ---
 
@@ -240,7 +300,9 @@ Mỗi người **crawl 5.000 bài** trên dải ID cá nhân của mình (tổng
 | **Đinh Công Khang** | 2024-11 (3799 → 8798) | Dedup & BibTeX (M2) | Spec LaTeX (P1-04), BibTeX & Dedup (P2-04), Runner `main.py` (P3-01), Chạy parse chung (P3-03a), Benchmark cuối & nộp Moodle (P4-05, cùng Nhi) |
 | **Trần Tuấn Kiệt** | 2024-10 (13025 → 18024) | Machine Learning (M3) | Repo GitHub (P1-01), Spec ML (P1-05), Feature Eng (P2-06), Ranking Model & MRR (P4-01), README spec, Poster (P4-04), Reviewer crawl thật (P3-02a) & gán nhãn (P3-04) |
 
-> ⚠️ **Nhi**: dải ID `18235 → 1913` đi qua hai tháng (2025-02 và 2025-03). Cả nhóm cần thống nhất rõ cách xử lý đoạn "quay vòng" này trước khi chạy crawl để không bị trùng/sót ID.
+
+> **Nhi**: dải ID `2502.18235 → 2503.01913` đi qua hai tháng. Cấu hình `configs/config.yaml` (mục `m3_labeling.members`) ghi rõ cách tách: `2502.18235 → 2502.21321` và `2503.00001 → 2503.01913`; runner dùng `--ranges` để nhận nhiều đoạn.
+
 
 ### Cơ chế Review chéo
 
@@ -334,7 +396,7 @@ Mỗi task có **1 Owner + 1 Reviewer** (xem bảng task ở mục 5). Owner vi�
 
 | Milestone | Nộp gì |
 |---|---|
-| M1 | Link Code Repo (không có data) + Link Book Repo riêng + báo cáo M1 |
+| M1 | Link repo code (không có data) + link Jupyter Book (GitHub Pages) của repo báo cáo riêng |
 | M2 | Link Code Repo + Link báo cáo Jupyter Book M2 |
 | M3 | Poster A2 `.pptx` (420 × 594 mm, dọc) + Link Hugging Face (5 dataset cá nhân, mỗi thành viên 1 link ~5.000 bài) + Link Code Repo |
 
@@ -637,10 +699,10 @@ logger.info("Crawl xong %s (%d phiên bản)", arxiv_id, n_versions)   # dùng %
 
 #### 6.9.10 Quy tắc riêng cho crawler (bắt buộc)
 
-- Mọi request tới arXiv đi qua **một hàm duy nhất** có sẵn delay **≥ 3 giây**, `User-Agent` đọc từ `ARXIV_USER_AGENT`, **một kết nối/lần**. Cấm gọi `requests.get` trực tiếp tới arXiv ở chỗ khác.
+- Mọi request tới arXiv đi qua **một lớp duy nhất** (`PoliteFetcher` trong `src/m1_crawling/fetch/downloader.py`) có sẵn giãn cách **≥ 3 giây**, `User-Agent` chứa email đọc từ `ARXIV_CONTACT` (hoặc `--contact`), **một kết nối/lần**. Cấm gọi `requests.get` trực tiếp tới arXiv ở chỗ khác.
 - Chỉ dùng domain `export.arxiv.org`; **cấm** `arxiv.org`.
 - Mọi request đều có `timeout=` (không để treo vô hạn) và có retry với thời gian chờ tăng dần.
-- Semantic Scholar: delay 1s, header `x-api-key`, xử lý HTTP 429.
+- Semantic Scholar: gọi theo lô (`POST /paper/batch`), giãn cách `s2_api.delay_seconds` (mặc định 1 s), header `x-api-key`, retry có backoff khi HTTP 429/5xx.
 
 #### 6.9.11 Notebook (`.ipynb`)
 
@@ -649,7 +711,9 @@ logger.info("Crawl xong %s (%d phiên bản)", arxiv_id, n_versions)   # dùng %
 - Code **tái sử dụng** (crawler, parser, model) viết trong `src/*.py`. Notebook chỉ để **thử nghiệm, phân tích dữ liệu, vẽ biểu đồ**.
 - **Xóa toàn bộ output** trước khi commit (`Kernel → Restart & Clear Output`, hoặc `jupyter nbconvert --clear-output --inplace <file>`), vì output chứa dữ liệu thật và làm diff khó đọc.
 - Notebook phải **chạy được từ trên xuống dưới** (`Restart & Run All`) mà không lỗi.
-- Notebook báo cáo Jupyter Book nằm ở `book-repo/`, không để trong repo code.
+- Notebook báo cáo Jupyter Book nằm ở **repo báo cáo riêng**, không để trong repo code. `src/m2_parsing/notebooks/benchmark.ipynb` chỉ là notebook benchmark; phải xóa output trước khi commit.
+
+
 
 #### 6.9.12 Viết test
 
@@ -727,19 +791,24 @@ time.sleep(3)  # BẮT BUỘC ≥ 3 giây
 
 | | |
 |---|---|
-| **URL** | `https://api.semanticscholar.org/graph/v1/paper/arXiv:{id}/references` |
-| **Xác thực** | Header `x-api-key: <S2_API_KEY>` |
-| **Giới hạn** | Delay **1 giây** giữa các request; gặp lỗi **HTTP 429** thì chờ rồi thử lại |
-| **Lọc** | Lưu trữ toàn bộ tham khảo cục bộ; lọc theo arXiv ID khi xuất bảng Parquet `references` |
+| **URL**      | `POST https://api.semanticscholar.org/graph/v1/paper/batch` (mặc định 100 bài/lô, `--s2_batch`) |
+| **Dự phòng** | `GET .../paper/arXiv:{id}/references` có phân trang, khi một bài có quá nhiều tham khảo trong lô |
+| **Xác thực** | Header `x-api-key: <S2_API_KEY>`                                                                 |
+| **Giới hạn** | Giãn cách `s2_api.delay_seconds` (mặc định 1 s); retry với backoff khi HTTP 429/5xx              |
+| **Lọc**      | Lưu cục bộ toàn bộ tham khảo; lọc theo arXiv ID khi xuất bảng Parquet `references`               |
 
 ```python
-url = "https://api.semanticscholar.org/graph/v1/paper/arXiv:2506.00788/references"
+url = "https://api.semanticscholar.org/graph/v1/paper/batch"
 params = {
-    "fields": "paperId,title,externalIds,authors,year,publicationDate,venue",
-    "limit": 1000,
+    "fields": (
+        "references.paperId,references.title,references.authors,references.year,"
+        "references.publicationDate,references.venue,references.externalIds"
+    ),
 }
-resp = requests.get(url, params=params, headers={"x-api-key": S2_API_KEY})
+body = {"ids": ["ARXIV:2506.00788", "ARXIV:2506.00789"]}
+resp = requests.post(url, params=params, json=body, headers={"x-api-key": S2_API_KEY}, timeout=30)
 ```
+
 
 Các field S2 cần lấy và nơi dùng:
 
@@ -752,6 +821,7 @@ Các field S2 cần lấy và nơi dùng:
 | `title`, `year`, `venue` | Lưu trong `references.json` | Tên cột cuối cùng theo `src/schemas.py` |
 
 > 📎 Kiểm tra lại tên field và giới hạn tại tài liệu chính thức của S2 trước khi code, vì API có thể thay đổi.
+> Trong phản hồi batch, các field dưới đây nằm trong từng phần tử của mảng `references`.
 
 #### Discovery – resolve ID & tìm mọi version (P1-00)
 
@@ -773,24 +843,25 @@ Dùng `huggingface_hub` để upload 6 bảng Parquet và Dataset Card. Bộ t�
 
 | Module | Hàm chính | Chức năng |
 |---|---|---|
-| `m1_crawling.discovery` | `discover_ids(id_list)` | Resolve ID qua API, liệt kê mọi version, đo thời gian discovery |
-| `m1_crawling.crawler` | `crawl_paper(arxiv_id, out_dir)` | Tải & xử lý 1 bài (mọi version) |
-| | `crawl_range(id_start, id_end, out_dir, resume)` | Crawl cả dải ID, có checkpoint |
-| `m1_crawling.s2_api` | `fetch_references(arxiv_id)` | Lấy `references.json` (kèm `paperId`, `authors`, `year`, `publicationDate`, `venue`) |
-| `m1_crawling.profiler` | `Profiler` (context manager) | Đo RAM đỉnh & **RAM trung bình** (lấy mẫu định kỳ), time/bài & thời gian TB/bài, đĩa max, `n_refs` & `n_refs_co_arxiv_id`, **dung lượng output cuối**, **tổng thời gian discovery** |
-| `m2_parsing.latex_parser` | `find_main_tex`, `resolve_includes` | Tìm file chính, ghép `\input` |
-| `m2_parsing.tree_builder` | `build_tree(latex, version)` | Dựng `hierarchy.json` |
-| `m2_parsing.latex_cleanup` | `cleanup_latex`, `normalize_math` | Dọn LaTeX, chuẩn hóa toán |
-| `m2_parsing.bibtex_extractor` | `extract_bibitems(latex)` | `\bibitem` → danh sách entry |
-| `m2_parsing.dedup` | `dedup_bibtex`, `dedup_fulltext` | Khử trùng lặp |
+| `m1_crawling.discovery` | `discover_ids`, `--mode full / patch` | Resolve ID qua API + Kaggle, liệt kê mọi version, đo thời gian discovery |
+| `m1_crawling.crawl` | `crawl_paper`, `crawl_range` | Tải & xử lý từng bài (mọi version), checkpoint/resume |
+| `m1_crawling.fetch` | `PoliteFetcher` | Tải HTTP lịch sự: 1 kết nối, >= 3 s, Range, bỏ body PDF |
+| `m1_crawling.extract` | `extractor` | Giải nén an toàn, chỉ giữ `.tex/.bib/.bbl` |
+| `m1_crawling.s2` | `fetch_references_batch`, `crawl_references_batch` | Lấy tham khảo theo lô → `references.json` |
+| `m1_crawling.profiler` | `Profiler` (context manager) | RAM đỉnh & TB, đĩa max, time/bài, `n_refs`, tỷ lệ S2 thành công, dung lượng output, thời gian discovery |
+| `m2_parsing.tex` | `resolver`, `cleanup` | Tìm file gốc, ghép `\input`, dọn LaTeX, chuẩn hóa toán |
+| `m2_parsing.tree` | `builder`, `sentences` | Dựng cây phân cấp, tách câu |
+| `m2_parsing.bibtex` | `bibitem`, `bibfile`, `writer` | `\bibitem` / `.bib` / `.bbl` → BibTeX |
+| `m2_parsing.dedup` | `bibtex`, `fulltext` | Dedup BibTeX (Field Union, đổi `\cite`) và dedup full-text giữa các version |
 | `m3_matching.features` | `preprocess`, `build_features` | Làm sạch & tạo đặc trưng |
 | `m3_matching.matching_model` | `MatchingModel.fit / .rank` | Huấn luyện & xếp hạng |
 | `m3_matching.evaluate` | `mrr(ranked, truth)` | Tính MRR |
 | `m3_matching.export_parquet` | `export_all(processed_dir, out_dir)` | Xuất 6 bảng tổng (kèm script filter tách 5 bộ theo dải ID) |
 
-**Số liệu báo cáo M1** (P3-02b, benchmark Colab CPU-only trên 50–100 bài mẫu): tỷ lệ crawl thành công; dung lượng TB trước/sau khi chỉ giữ `.tex`/`.bib`; số ref TB/bài; tỷ lệ ref có arXiv ID; RAM đỉnh & TB; đĩa max; dung lượng output cuối; time TB/bài; tổng thời gian discovery.
+**Số liệu báo cáo M1** (benchmark Colab CPU-only): số bài crawl thành công & tỷ lệ thành công; dung lượng TB trước/sau khi lọc `.tex/.bib/.bbl`; số ref TB/bài; tỷ lệ ref có arXiv ID; **tỷ lệ thành công TB khi crawl reference metadata (S2)**; RAM đỉnh & TB; đĩa max; dung lượng output cuối; thời gian xử lý một bài & TB/bài; tổng thời gian discovery.
 
-> 🚧 Phần lớn hàm đang là **khung (stub)**, mỗi owner hiện thực theo task của mình. Chữ ký hàm có thể điều chỉnh khi code, nhưng **schema trong `src/schemas.py` phải ổn định** (xem IDD).
+> M1 và M2 đã hiện thực. M3 (`m3_matching/`) vẫn đang hoàn thiện; chữ ký hàm có thể điều chỉnh, nhưng **schema trong `src/schemas.py` phải ổn định** (xem IDD).
+
 
 ---
 
@@ -800,9 +871,11 @@ Biến môi trường là **thông tin bí mật hoặc riêng của từng ngư
 
 | Biến | Bắt buộc | Mô tả | Lấy ở đâu |
 |---|---|---|---|
-| `S2_API_KEY` | ✅ | Khóa Semantic Scholar | Đăng ký trên trang Semantic Scholar API |
-| `ARXIV_USER_AGENT` | ✅ | Chuỗi định danh khi gọi arXiv, ví dụ `DS-Project-HCMUS/1.0 (mailto:email@student.hcmus.edu.vn)` | Tự đặt, có email thật |
+| `S2_API_KEY` | ✅ | Khóa Semantic Scholar (thiếu thì S2 dễ bị 429) | Đăng ký trên trang Semantic Scholar API |
+| `ARXIV_CONTACT` | ✅ (M1) | Email liên hệ ghi vào User-Agent khi gọi arXiv; hoặc truyền `--contact "email"` | Email thật của bạn |
 | `HF_TOKEN` | Khi upload | Token Hugging Face (quyền write) | Hugging Face → Settings → Access Tokens |
+
+> ⚠️ Code M1 đọc `ARXIV_CONTACT`, **không** đọc `ARXIV_USER_AGENT`. Thiếu cả `--contact` lẫn `ARXIV_CONTACT` thì M1 báo lỗi.
 
 **Cách thiết lập:**
 
@@ -853,7 +926,7 @@ source .venv/bin/activate          # Linux / macOS
 
 # Cài thư viện
 pip install --upgrade pip
-pip install -r requirements.txt
+pip install -r src/requirements.txt
 ```
 
 Khi kích hoạt thành công, đầu dòng lệnh hiện `(.venv)`. Thoát bằng `deactivate`.
@@ -863,19 +936,12 @@ Khi kích hoạt thành công, đầu dòng lệnh hiện `(.venv)`. Thoát bằ
 ```bash
 conda create -n Intro2DS---ArXiv-Project python=3.11 -y
 conda activate Intro2DS---ArXiv-Project
-pip install -r requirements.txt
+pip install -r src/requirements.txt
 ```
 
 Thoát: `conda deactivate`. Xóa môi trường: `conda remove -n Intro2DS---ArXiv-Project --all`.
 
-### 9.5 Cài nhanh bằng script (Linux/macOS)
-
-```bash
-bash scripts/setup_dev.sh
-```
-Script tự tạo venv, cài thư viện, tạo `.env`, sinh mock data và chạy test.
-
-### 9.6 Hoàn tất cài đặt
+### 9.5 Hoàn tất cài đặt
 
 ```bash
 cp .env.example .env               # rồi điền khóa của bạn
@@ -883,9 +949,11 @@ python tests/make_mock.py          # sinh dữ liệu giả
 pytest -q                          # kiểm tra mọi thứ ổn
 ```
 
-Thấy `passed` là bạn đã sẵn sàng. ✅
+Thấy `passed` là bạn đã sẵn sàng. 
 
 ---
+
+> Muốn chạy M2 trên dữ liệu thật tải từ Drive: xem [HUONG_DAN_CHAY.md](HUONG_DAN_CHAY.md).
 
 ## 🚀 10. Chạy chương trình
 
@@ -919,6 +987,18 @@ python -m src.main --stage m2 --id_start 2506.00788 --id_end 2506.05787 --name k
 | `--no_resume` | Bỏ checkpoint, chạy lại stage đang chạy từ đầu |
 | `--no_worker` | M2 xử lý bài ngay trong tiến trình chính (bỏ timeout) |
 | `--workers N` | Số worker CPU song song của M2 (mặc định `4`, tối đa `cpu_count - 1`) |
+| `--skip_discovery` | Bỏ qua discovery, dùng file `discovery_<name>.jsonl` có sẵn |
+| `--retry_failed` | M2: khi resume, thử lại các bài `failed` |
+
+> Ngoài `src.main`, có thể chạy riêng từng stage:
+>
+> ```bash
+> python -m src.m1_crawling.run_m1 --name kien --id_start 2506.00788 --id_end 2506.05787 \
+>     --kaggle_json data/kaggle.json --max_disk_gb 10
+> python -m src.m2_parsing.run_m2 --name kien --id_start 2506.00788 --id_end 2506.05787
+> ```
+>
+> `run_m1` còn nhận `--ranges <file>` (nhiều đoạn ID, thay cho `--id_start/--id_end`), `--total_ids`, `--s2_batch`, `--skip_discovery|--skip_crawl|--skip_s2` và `--fresh_discovery|--fresh_crawl|--fresh_s2`. `run_m2` nhận `--workers`, `--checkpoint_every`, `--retry_failed`, `--no_worker`.
 
 > 📌 Ví dụ trên là một dải ID cá nhân. Khi chạy thật: **crawl (M1)** mỗi người chạy dải của mình rồi gom lên Drive; **parse (M2)** chạy **tập trung** trên bộ 25.000 bài đã gom.
 
@@ -950,7 +1030,7 @@ pytest -q
 
 ### 10.4 Kế hoạch chạy dữ liệu thật
 
-1. **Đợt 1 (Crawl riêng M1, 26/10 → 28/10):** mỗi người crawl 5.000 bài trên dải ID cá nhân, rồi gom toàn bộ kết quả (mã nguồn + `references.json`) lên Drive chung. *Crawl source trước, gọi S2 API bổ sung sau.*
+1. **Đợt 1 (Crawl riêng M1):** mỗi người crawl 5.000 bài trên dải ID cá nhân bằng `python -m src.main --stage m1 ...` (crawl arXiv và S2 chạy song song), rồi gom kết quả (`.tex/.bib/.bbl` + `references.json`) lên Drive chung.
 2. **Đợt 2 (Parse chung M2, 30/10 → 06/11):** **đóng băng parser**, rồi đại diện nhóm (Nhi/Khang) chạy parser đồng loạt cho 25.000 bài đã gom trên Drive.
 3. **Đợt 3 (Matching & Upload, 31/10 → 22/11):** gán nhãn thủ công (mỗi người ≥ 5 bài) → train mô hình → xuất 6 bảng Parquet tổng. Dùng script cắt (filter) 6 bảng này theo dải ID của từng người để tự nộp lên Hugging Face.
 
@@ -963,12 +1043,14 @@ pytest -q
 **Test** là code kiểm tra code khác có chạy đúng không. Dự án dùng `pytest`.
 
 ```bash
-pytest -q                              # chạy tất cả
-pytest tests/m3_matching -q            # chỉ một nhóm
+pytest -q                              # chạy tất cả (khoảng 1000 test, ~30 giây)
+pytest tests/m1_crawling -q            # chỉ một nhóm
+pytest tests/m2_parsing/test_dedup.py -q   # chỉ một file
 pytest tests/m3_matching/test_evaluate.py::test_mrr   # chỉ một test
 pytest --cov=src --cov-report=term-missing            # xem độ phủ code
 ruff check src tests                   # kiểm tra style/lỗi cú pháp
 ```
+
 
 **Kết quả đọc thế nào?**
 - `.` = pass · `F` = fail · `s` = skip (test chưa viết, đang `TODO`)
@@ -977,7 +1059,9 @@ ruff check src tests                   # kiểm tra style/lỗi cú pháp
 - Test đặt trong `tests/`, cấu trúc **phản chiếu** `src/` (`src/m2_parsing/dedup.py` ↔ `tests/m2_parsing/test_dedup.py`).
 - Test chạy trên **mock data** (`tests/mock_data/`), **không phụ thuộc mạng hay data thật**.
 - Owner của module chịu trách nhiệm viết test; Reviewer kiểm tra test đủ chưa.
-- **CI** (GitHub Actions) tự chạy `ruff` + `pytest` trên mọi PR. PR đỏ thì không merge.
+- CI chạy `ruff` (chỉ cảnh báo) và `pytest` (bắt buộc xanh)
+- Cấu hình pytest nằm ở `pytest.ini` (`testpaths = tests`, `pythonpath = .`), nên chạy `pytest` từ thư mục gốc là đủ.
+- Cài đủ thư viện bằng `pip install -r src/requirements.txt` trước khi chạy test (đặc biệt `bibtexparser<2.0`).
 
 **Ví dụ viết test:**
 ```python
@@ -995,18 +1079,19 @@ def test_mrr():
 
 | Loại dữ liệu | Lưu ở đâu | Có commit vào GitHub không? |
 |---|---|---|
-| Code, docs, config | GitHub repo | ✅ Có |
-| Mock data nhỏ (`tests/mock_data/`) | GitHub repo | ✅ Có |
-| 25.000 bài thật (`data/processed/`) | Google Drive chung / HF Private | ❌ **Không** |
-| File `.tex` / `.bib` nguồn (`data/sources/`) | Google Drive chung | ❌ **Không** |
-| Nhãn `ground_truth.json` (`data/labels/`) | Google Drive chung / HF Private | ❌ **Không** |
-| `summary_stats.json` (nhẹ) | `book-repo/` (repo riêng) | ✅ Có (ở repo Book) |
+| Code, docs, config | GitHub repo | Có |
+| Mock data nhỏ (`tests/mock_data/`) | GitHub repo | Có |
+| 25.000 bài thật (`data/processed/`) | Google Drive chung / HF Private | **Không** |
+| File `.tex` / `.bib` / `.bbl` đã giải nén (`data/raw/papers_<name>/`) | Google Drive chung |  Không |
+| Gói nguồn tải tạm (`data/sources/<name>/`, spool, tự xóa sau khi giải nén) | Chỉ trên máy chạy |  Không |
+| Nhãn `ground_truth.json` (`data/labels/`) | Google Drive chung / HF Private |  **Không** |
+|| Số liệu thống kê nhẹ (`summary_stats_*.json`, ...) | Repo báo cáo, thư mục `m1_data/` | Có (ở repo báo cáo) |
 
 **Gom dữ liệu crawl:** mỗi người upload kết quả crawl dải cá nhân (mã nguồn + `references.json`) lên Drive chung trước khi chạy parse chung.
 
 **Giữ lại file `.tex`/`.bib` gốc** trong thư mục làm việc/Drive để lưu trữ và truy vấn local khi cần.
 
-**Báo cáo Jupyter Book** build trên GitHub Actions: pipeline xuất `summary_stats.json` (M1) và `summary_stats_m2.json` (M2) → commit vào `book-repo/` → Notebook đọc & vẽ biểu đồ.
+**Báo cáo Jupyter Book** build trên GitHub Actions ở repo báo cáo: pipeline xuất `summary_stats_<name>.json` (M1) và `summary_stats_m2_<name>.json` (M2) → copy sang repo báo cáo → notebook đọc và vẽ biểu đồ.
 
 ---
 
@@ -1026,12 +1111,17 @@ def test_mrr():
 
 | Trường | Kiểu |
 |---|---|
+| `citation_key` | `str` |
+| `entry_type` | `str` |
+| `title` | `str` (có thể null) |
 | `authors` | `list[str]` |
 | `year` | `int` (có thể null) |
 | `doi`, `journal`, `url` | `str` (có thể null) |
 
-- **Field Union:** khi gộp các entry trùng, hợp nhất mọi trường thông tin có được.
-- Đổi tên các `\cite{}` bị trùng key.
+- Nguồn: `\bibitem` trong `.tex`, và `.bib` / `.bbl` đi kèm (kể cả `.bbl` dạng `amsrefs`).
+- **Dedup reference (trong từng version và giữa các version của cùng một bài):** nếu các **key khác nhau** nhưng cùng nội dung tham khảo thì chọn **một key**, đổi mọi lệnh `\cite{}` trỏ tới key bị bỏ về key đã chọn.
+- **Field Union:** entry sau gộp **hợp nhất mọi trường** có được từ các bản trùng, không chọn một bản rồi bỏ phần còn lại.
+
 
 ### 13.3 Gán nhãn & chia tập (M3)
 
@@ -1077,7 +1167,7 @@ Mỗi bảng ở dạng **phẳng**, chia **shard**, kèm **Dataset Card** (`REA
 | Triệu chứng | Nguyên nhân thường gặp | Cách xử lý |
 |---|---|---|
 | `ModuleNotFoundError: No module named 'src'` | Chạy sai thư mục / sai cách | Chạy từ **thư mục gốc** repo; dùng `python -m src.main ...` và `pytest` (đã có `pytest.ini`) |
-| `ModuleNotFoundError: pydantic` (hay thư viện khác) | Chưa kích hoạt venv/conda hoặc chưa cài | Kích hoạt môi trường rồi `pip install -r requirements.txt` |
+| `ModuleNotFoundError: pydantic` (hay thư viện khác) | Chưa kích hoạt venv/conda hoặc chưa cài | Kích hoạt môi trường rồi `pip install -r src/requirements.txt` |
 | `'python' is not recognized` (Windows) | Python chưa vào PATH | Cài lại Python và tick "Add to PATH", hoặc dùng `py -3.11` |
 | PowerShell chặn `Activate.ps1` | Execution Policy | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` hoặc dùng cmd |
 | **HTTP 403** khi tải arXiv | User-Agent thiếu/sai, request quá nhanh, hoặc dùng `arxiv.org` | Đặt User-Agent rõ ràng, delay ≥ 3s, **chỉ dùng `export.arxiv.org`**, 1 kết nối/lần |
@@ -1092,6 +1182,8 @@ Mỗi bảng ở dạng **phẳng**, chia **shard**, kèm **Dataset Card** (`REA
 | Hết RAM/đĩa khi chạy dải lớn | Giữ cả dải trong bộ nhớ, không dọn file tạm | Xử lý từng bài rồi ghi ra đĩa; dọn file tạm; theo dõi bằng Profiler |
 | Colab chạy chậm/khác máy local | Colab CPU-only | Benchmark chuẩn của đề là **Colab CPU-only**; đo trên 50–100 bài mẫu |
 | Test `skip` rất nhiều | Chưa hiện thực module | Bình thường ở giai đoạn đầu; owner thay `@pytest.mark.skip` bằng test thật |
+| M1 báo thiếu `--contact` / `ARXIV_CONTACT` | Chưa đặt email liên hệ | Thêm `ARXIV_CONTACT=email` vào `.env` hoặc truyền `--contact "email"` |
+
 
 **Vẫn kẹt?** Nhắn vào channel Discord kèm: (1) lệnh bạn chạy, (2) thông báo lỗi **đầy đủ**, (3) hệ điều hành & phiên bản Python.
 
