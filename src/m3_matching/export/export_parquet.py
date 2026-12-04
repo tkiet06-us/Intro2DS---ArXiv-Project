@@ -43,8 +43,8 @@ from pydantic import BaseModel
 
 from src.common.ids import from_folder_name, to_folder_name
 from src.common.utils_io import read_json
-from src.m2_parsing.bibtex_extractor import parse_bib_file
-from src.m2_parsing.dedup import _infer_kind  # noqa: PLC2701  TODO: đổi thành hàm public
+from src.m2_parsing.bibtex.bibfile import parse_bib_file
+from src.m2_parsing.dedup.fulltext import _infer_kind  # noqa: PLC2701  TODO: đổi thành hàm public
 from src.m2_parsing.run_m2 import id_range_key
 from src.schemas import MODELS, PARQUET_SCHEMAS, Bibtex, Element, Hierarchy, Paper, Prediction, Reference
 
