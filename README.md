@@ -21,6 +21,7 @@
    - [6.4. Mô hình hóa: 7 mô hình × 4 chính sách nhãn](#64-mô-hình-hóa-7-mô-hình--4-chính-sách-nhãn)
    - [6.5. Chọn mô hình và đánh giá trên Valid – Test](#65-chọn-mô-hình-và-đánh-giá-trên-valid--test)
    - [6.6. Xuất bảng predictions](#66-xuất-bảng-predictions)
+   - [6.7. Cấu hình chốt](#67-cấu-hình-chốt)
 7. [Đặc trưng (Features)](#7-đặc-trưng-features) 
    - [7.1. Đóng khung bài toán và dữ liệu phân tích](#71-đóng-khung-bài-toán-và-dữ-liệu-phân-tích)
    - [7.2. Danh mục 11 feature và ý tưởng](#72-danh-mục-11-feature-và-ý-tưởng)
@@ -297,6 +298,7 @@ Mọi con số trong mục này lấy từ thư mục nhãn `data/labels/m3_labe
 | [6.4. Mô hình hóa](#64-mô-hình-hóa-7-mô-hình--4-chính-sách-nhãn) | 6–7 | `policy_stats.csv`, `ablation_valid.csv` |
 | [6.5. Chọn mô hình và đánh giá](#65-chọn-mô-hình-và-đánh-giá-trên-valid--test) | 8–9 | `policy_selection.csv`, `selection.csv`, `results.csv`, `per_publication.csv` |
 | [6.6. Xuất predictions](#66-xuất-bảng-predictions) | 10 | `predictions.parquet`, `errors.csv` |
+| [6.7. Cấu hình chốt](#67-cấu-hình-chốt) | 8–10 | `metrics.json` |
 
 ### 6.1. Gán nhãn (Data Labeling)
 
@@ -650,6 +652,27 @@ xychart-beta
 * 91,4% dòng có đủ 5 ứng viên (Hình 6.9). 13.938 dòng (8,6%, đều thuộc Train) có ít hơn 5 vì pool reference arXiv của bài nhỏ hơn 5; các cột còn lại khi đó là null.
 * Trên Valid và Test không có entry nào xếp đáp án ngoài hạng 1, nên `errors.csv` rỗng.
 * Trên Train, 230 entry (0,34%) có đáp án không ở hạng 1 và 164 entry (0,24%) nằm ngoài top-5. Đây là các entry nên xem lại khi rà soát nhãn tự động. Con số của Train chỉ để kiểm tra tính nhất quán: mô hình đã học trên chính các bài này, nên 99,66% không phải chỉ số đánh giá.
+
+### 6.7. Cấu hình chốt
+
+Cấu hình cuối được ghi trong `metrics.json` (`final_model = "logreg"`, `final_policy = "D"`) và là cấu hình sinh ra bảng `predictions`.
+
+| Thành phần | Cấu hình chốt |
+| :--- | :--- |
+| Mô hình | **Logistic Regression** (`logreg`, pointwise), `class_weight="balanced"` |
+| Chính sách nhãn | **D**: nhãn thủ công + nhãn tự động, ρ = 1 |
+| Dữ liệu huấn luyện | Train: 649 entry thủ công + 66.861 entry tự động, 3.334.106 cặp |
+| Trọng số | Entry thủ công 1; entry tự động 0,009707, tổng trọng số tự động = tổng thủ công = 649 |
+| Che đặc trưng | `arxiv_id_in_fields` ở 26.948 entry do luật `arxiv_in_url` gán; 4 đặc trưng tiêu đề ở 39.913 entry do luật tiêu đề gán |
+| Đặc trưng | 11 đặc trưng (mục 6.3); giá trị thiếu điền 0, riêng `year_diff` và `temporal_feasible` điền 0,5 |
+| Kết quả trên tập chọn | MRR@5 = **0,9961** (939 entry, 35 bài); Δ so với Naive = +0,0999, CI90 [+0,038; +0,176] |
+| Kết quả trên Test | MRR@5 = **1,000**, hit@1 = 1,000 ở mọi nhóm (Naive: 0,9979) |
+
+**Vì sao chốt cấu hình này**
+
+* **Chính sách D:** với Logistic Regression, A, B, C đều cách D hơn 1 SE trên tập chọn, nên quy tắc 1-SE không cho lùi về chính sách đơn giản hơn (mục 6.5.1).
+* **Mô hình Logistic Regression:** có 4 mô hình nằm trong 1 SE của mô hình tốt nhất; Logistic Regression là mô hình đơn giản nhất trong nhóm đó, đồng thời có MRR@5 cao nhất trên tập chọn và thắng Naive có ý nghĩa.
+* **Dễ giải thích và rẻ:** mỗi lần huấn luyện mất khoảng 15 giây trên Colab CPU. Hệ số của mô hình cho thấy nó dựa vào tiêu đề, tác giả và ID theo đúng ý nghĩa của từng đặc trưng (mục 6.5.3), không phải học lại luật gán nhãn.
 
 ---
 ## 7. Đặc trưng (Features)
@@ -1072,7 +1095,7 @@ python -m src.m3_matching.pipeline.run_m3 \
 
 | Tham số | Ý nghĩa |
 | :--- | :--- |
-| `--models` | Danh sách mô hình cần thử (các mô hình ở mục 5.3.7; baseline luôn chạy) |
+| `--models` | Danh sách mô hình cần thử (các mô hình ở mục 6.4.1; baseline luôn chạy) |
 | `--auto-share` | ρ của chính sách B |
 | `--trees` | Số cây LightGBM |
 | `--cv-folds` | Số fold GroupKFold trên Train-thủ công (`0` = chỉ dùng Valid) |
