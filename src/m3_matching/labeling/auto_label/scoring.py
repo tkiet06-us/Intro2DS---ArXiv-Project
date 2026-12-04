@@ -9,7 +9,7 @@ import numpy as np
 from rapidfuzz import fuzz, process
 from rapidfuzz.distance import Levenshtein
 
-from src.m3_matching.modeling import features as feat
+from src.m3_matching import preprocessing as prep
 from src.schemas import Bibtex, Reference
 
 
@@ -36,7 +36,7 @@ class PaperScores:
 
 def _title(text: str | None) -> str:
     # Tường minh remove_stopwords=False: luật so cả tiêu đề, không phụ thuộc mặc định preprocess.
-    return feat.preprocess(text, remove_stopwords=False)
+    return prep.preprocess(text, remove_stopwords=False)
 
 
 def _compact(title: str) -> str:
@@ -47,7 +47,7 @@ def _compact(title: str) -> str:
 
 def _entry_ids(entry: Bibtex) -> set[str]:
     text = " ".join(f for f in (entry.url, entry.journal, entry.doi) if f)
-    return feat.extract_arxiv_ids(text)
+    return prep.extract_arxiv_ids(text)
 
 
 def _similarity(a: list[str], b: list[str], scorer, scale: float) -> np.ndarray:
@@ -67,12 +67,12 @@ def score_paper(entries: Sequence[Bibtex], candidates: Sequence[Reference]) -> P
     m, n = len(entries), len(candidates)
     e_titles = [_title(e.title) for e in entries]
     c_titles = [_title(c.ref_title) for c in candidates]
-    c_ids = [feat._normalize_arxiv_id(c.ref_arxiv_id) for c in candidates]
+    c_ids = [prep._normalize_arxiv_id(c.ref_arxiv_id) for c in candidates]
     e_ids = [_entry_ids(e) for e in entries]
-    e_auth = [feat.author_keys(e.authors) for e in entries]
-    c_auth = [feat.author_keys(c.ref_authors) for c in candidates]
+    e_auth = [prep.author_keys(e.authors) for e in entries]
+    c_auth = [prep.author_keys(c.ref_authors) for c in candidates]
     e_year = [e.year for e in entries]
-    c_year = [feat.parse_year(c.ref_submission_date) for c in candidates]
+    c_year = [prep.parse_year(c.ref_submission_date) for c in candidates]
 
     id_match = np.array([[cid in ids for cid in c_ids] for ids in e_ids], dtype=bool).reshape(m, n)
     first = np.full((m, n), np.nan)

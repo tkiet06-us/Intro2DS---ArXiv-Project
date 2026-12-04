@@ -1,4 +1,4 @@
-"""Các bước giữa của pipeline M3: chia tập, lọc nhãn, dựng đặc trưng, lưới mô hình, đánh giá, xuất predictions.
+"""Các bước giữa của pipeline M3: chia tập, lọc nhãn, tiền xử lý, dựng đặc trưng, lưới mô hình, đánh giá, xuất predictions.
 
 ``run_m3.main`` và notebook gọi lần lượt các hàm này.
 """
@@ -33,6 +33,7 @@ from src.m3_matching.modeling.selection import (
 from src.m3_matching.pipeline.run_stats import REPORT_GROUPS, group_metrics
 from src.m3_matching.pipeline.runlog import Progress
 from src.m3_matching.pipeline.train import predict_rows
+from src.m3_matching.preprocessing import prepare_papers, preprocess_stats
 
 log = logging.getLogger("m3.run")
 
@@ -77,6 +78,17 @@ def drop_unusable_labels(papers: Sequence[Paper]) -> pd.DataFrame:
                              groundtruth=r.groundtruth, reason=reason))
         p.label_records = kept
     return pd.DataFrame(rows, columns=["arxiv_id", "citation_key", "label_status", "groundtruth", "reason"])
+
+
+def preprocess_papers(papers: Sequence[Paper], *, workers: int = 1, every_s: float = 30.0,
+                      chunk: int = 100) -> pd.DataFrame:
+    """Làm sạch entry và ứng viên của mọi bài theo từng lô, log tiến độ; trả bảng thống kê sau làm sạch."""
+    prog = Progress(len(papers), "tiền xử lý văn bản (bài)", every_s)
+    for i in range(0, len(papers), chunk):
+        part = list(papers[i:i + chunk])
+        prepare_papers(part, workers=workers)
+        prog.tick(len(part))
+    return preprocess_stats(papers)
 
 
 def build_features(papers: Sequence[Paper], *, workers: int = 1, cache_dir: str | Path | None = None,

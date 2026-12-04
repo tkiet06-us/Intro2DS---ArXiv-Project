@@ -12,11 +12,12 @@ from typing import Any
 import numpy as np
 
 from src.m3_matching.data.labels import LabelRecord
-from src.m3_matching.modeling.features.citation import (
+from src.m3_matching.preprocessing.citation import (
     CiteSource,
     EntryContext,
     build_entry_contexts,
 )
+from src.m3_matching.preprocessing.prepare import PreparedPaper
 from src.schemas import Bibtex, Reference
 
 log = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ class Paper:
     file_source: str | None = None  # label_source ghi trong file nhãn, để kiểm tra
     raw_texts: list[str | None] | None = None
     contexts: list[EntryContext | None] | None = None  # song song với entries, lấy từ cây M2
+    prepared: PreparedPaper | None = None  # entry và ứng viên đã làm sạch (bước tiền xử lý)
     tensor: np.ndarray | None = None  # (m, n, F) thô, còn NaN
     member: str | None = None  # thành viên sở hữu bài (theo split.json)
 

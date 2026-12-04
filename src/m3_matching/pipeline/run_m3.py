@@ -64,6 +64,7 @@ from src.m3_matching.pipeline.stages import (  # noqa: F401
     evaluate_models,
     export_predictions,
     make_run_split,
+    preprocess_papers,
     run_grid,
     selection_table,
 )
@@ -198,7 +199,11 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             log.warning("Loại %d nhãn không dùng được (%d matched), chi tiết trong dropped_labels.csv: %s",
                         len(dropped), n_matched, dropped["reason"].value_counts().to_dict())
 
-    with step("4. Feature engineering: tensor (m, n, 11) cho từng bài"):
+    with step("4. Tiền xử lý văn bản: làm sạch entry và ứng viên"):
+        prep_stats = preprocess_papers(papers, workers=args.workers, every_s=args.log_every)
+        _save(prep_stats, out / "preprocess_stats.csv")
+
+    with step("5. Feature engineering: tensor (m, n, 11) cho từng bài"):
         n_pairs = build_features(papers, workers=args.workers, cache_dir=args.cache_dir, every_s=args.log_every)
         log.info("Tổng %d cặp (entry, ứng viên) trên %d bài", n_pairs, len(papers))
         fstats = feature_stats(papers)
@@ -206,19 +211,19 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         _save(positive_by_source(papers), out / "positive_by_source.csv")
 
     policies = policy_grid(args.auto_share)
-    with step("5. Batch huấn luyện theo chính sách nhãn"):
+    with step("6. Batch huấn luyện theo chính sách nhãn"):
         pstats = policy_stats(papers, policies)
         _save(pstats, out / "policy_stats.csv")
         log.info("\n%s", pstats.to_string(index=False))
 
     specs = make_specs(args.seed, args.trees, args.models)
-    with step("6. Lưới mô hình x chính sách, chấm trên CV Train-manual + Valid"):
+    with step("7. Lưới mô hình x chính sách, chấm trên CV Train-manual + Valid"):
         grid, sel = run_grid(specs, papers, policies, cv_folds=args.cv_folds, n_boot=args.n_boot,
                              seed=args.seed, every_s=args.log_every)
         _save(grid, out / "ablation_valid.csv")
         _save(pd.DataFrame(sel.policy_table), out / "policy_selection.csv")
 
-    with step("7. Chọn chính sách và mô hình (1-SE, bootstrap theo bài; không dùng Test)"):
+    with step("8. Chọn chính sách và mô hình (1-SE, bootstrap theo bài; không dùng Test)"):
         primary = sel.primary
         if primary == AUTO:
             log.warning("Valid không có bài manual: không CV, chọn mô hình theo Valid (chỉ có auto)")
@@ -243,7 +248,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         _save(selection_table(sel), out / "selection.csv")
         log.info("MÔ HÌNH CUỐI: %s (chính sách %s)", final, models[final][2])
 
-    with step("8. Đánh giá Valid/Test (Test chỉ để báo cáo)"):
+    with step("9. Đánh giá Valid/Test (Test chỉ để báo cáo)"):
         results["final"] = results["model"] == final
         _save(results, out / "results.csv")
         _save(per_pub, out / "per_publication.csv")
@@ -252,7 +257,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             index=["model", "policy"], columns=["partition", "group"], values="mrr")
         log.info("MRR@%d:\n%s", K, view.round(4).to_string())
 
-    with step("9. Xuất predictions và phân tích lỗi"):
+    with step("10. Xuất predictions và phân tích lỗi"):
         pred = export_predictions(models[final][0], models[final][1], papers, out / "predictions.parquet")
         log.info("  -> predictions.parquet (%d dòng, schema hợp lệ)", len(pred))
         if args.predictions and Path(args.predictions).resolve() != (out / "predictions.parquet").resolve():

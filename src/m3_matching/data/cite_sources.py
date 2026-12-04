@@ -19,7 +19,7 @@ from src.m3_matching.data.paper_dates import (
     dates_by_paper,
     load_paper_dates,
 )
-from src.m3_matching.modeling.features.citation import (
+from src.m3_matching.preprocessing.citation import (
     DEFAULT_CITE_KINDS,
     CiteSource,
     build_cite_sources,

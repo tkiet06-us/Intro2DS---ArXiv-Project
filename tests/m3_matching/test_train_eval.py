@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import synth as S  # noqa: E402
 
 from src.m3_matching import evaluation as E  # noqa: E402
-from src.m3_matching.modeling import features as F  # noqa: E402
+from src.m3_matching import features as F  # noqa: E402
+from src.m3_matching import preprocessing as P  # noqa: E402
 from src.m3_matching.pipeline import train as T  # noqa: E402
 
 MEMBERS = 2
@@ -532,7 +533,7 @@ def test_eval_set_strata_follow_arxiv_id_in_entry(papers):
     by_key = {(p.arxiv_id, e.citation_key): e for p in test for e in p.entries}
     keys = [(q[0], q[1]) for q in es.batch.query_ids]
     for k, st in zip(keys, es.strata):
-        assert (st == "id") == bool(F.extract_arxiv_ids(by_key[k].url))
+        assert (st == "id") == bool(P.extract_arxiv_ids(by_key[k].url))
     assert "no_id" in es.strata
 
 

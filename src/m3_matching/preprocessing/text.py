@@ -1,4 +1,4 @@
-"""Tiền xử lý văn bản: tiêu đề, tên tác giả, năm và arXiv ID."""
+"""Làm sạch văn bản: tiêu đề, tên tác giả, năm, ngày, arXiv ID và n-gram ký tự."""
 
 from __future__ import annotations
 
@@ -162,3 +162,12 @@ def _normalize_arxiv_id(raw: str | None) -> str:
     if ids:
         return min(ids)  # min để ổn định nếu dữ liệu lỗi có nhiều ID
     return VERSION_SUFFIX_PATTERN.sub("", (raw or "").strip().lower())
+
+
+def char_ngrams(text: str, n: int = 3) -> set[str]:
+    """Tập n-gram ký tự liên tiếp, ví dụ char_ngrams("night", 2) = {"ni","ig","gh","ht"}."""
+    if not text:
+        return set()
+    if len(text) < n:
+        return {text}
+    return {text[i : i + n] for i in range(len(text) - n + 1)}

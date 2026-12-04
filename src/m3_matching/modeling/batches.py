@@ -11,25 +11,27 @@ from typing import Any
 
 import numpy as np
 
+from src.m3_matching import features as feat
 from src.m3_matching.data.labels import MANUAL, MATCHED
 from src.m3_matching.data.papers import Paper
 from src.m3_matching.evaluation import K, evaluate_ranking, mrr_report, reciprocal_ranks
-from src.m3_matching.modeling import features as feat
 from src.m3_matching.modeling.matching_model import MatchingModel, RankingBatch
 from src.m3_matching.modeling.policies import TrainPolicy
-from src.schemas import Bibtex, Reference
+from src.m3_matching.preprocessing import SOURCE_FILES as PREP_SOURCE_FILES
+from src.m3_matching.preprocessing import PreparedRecord, prepare_paper
 
 # Giữ tên logger của train.py.
 log = logging.getLogger("m3.train")
 
 
 def _features_fingerprint() -> str:
-    return hashlib.sha1(b"".join(f.read_bytes() for f in feat.SOURCE_FILES)).hexdigest()[:12]
+    sources = feat.SOURCE_FILES + PREP_SOURCE_FILES
+    return hashlib.sha1(b"".join(f.read_bytes() for f in sources)).hexdigest()[:12]
 
 
-def _tensor_job(job: tuple[str, list[Bibtex], list[Reference], list[str | None] | None, list | None]):
-    aid, entries, cands, raws, contexts = job
-    return aid, feat.build_feature_matrix(entries, cands, raws, fill_missing=False, contexts=contexts)
+def _tensor_job(job: tuple[str, Sequence[PreparedRecord], Sequence[PreparedRecord]]):
+    aid, entries, cands = job
+    return aid, feat.feature_tensor(entries, cands, fill_missing=False)
 
 
 def build_tensors(
@@ -37,7 +39,8 @@ def build_tensors(
 ) -> None:
     """Điền ``paper.tensor`` trên TOÀN BỘ entry và pool của bài (pool đầy đủ cho idf của các cột TF-IDF).
 
-    Cache theo nội dung dữ liệu + mã nguồn features, nên sửa features tự vô hiệu cache cũ.
+    Dùng ``paper.prepared`` từ bước tiền xử lý; bài chưa có thì tự làm sạch. Cache theo nội dung dữ liệu
+    + mã nguồn features và preprocessing, nên sửa một trong hai tự vô hiệu cache cũ.
     """
     fp = _features_fingerprint()
     cache = Path(cache_dir) if cache_dir else None
@@ -55,7 +58,8 @@ def build_tensors(
             p.tensor = np.load(f)
         else:
             todo.append(p)
-    jobs = [(p.arxiv_id, p.entries, p.candidates, p.raw_texts, p.contexts) for p in todo]
+    prepared = [p.prepared or prepare_paper(p) for p in todo]
+    jobs = [(p.arxiv_id, pp.entries, pp.candidates) for p, pp in zip(todo, prepared)]
     by_id = {p.arxiv_id: p for p in todo}
     if workers > 1 and len(jobs) > 1:
         with ProcessPoolExecutor(max_workers=workers) as pool:

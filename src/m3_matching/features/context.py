@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from src.m3_matching.modeling.features.schema import FEATURE_NAMES
+from src.m3_matching.features.schema import FEATURE_NAMES
 
 
 def columns_to_mask(rule_features: list[str]) -> list[str]:
