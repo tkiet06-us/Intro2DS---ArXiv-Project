@@ -14,7 +14,13 @@
    - [5.1. Milestone 1 — Data Crawling](#51-milestone-1--data-crawling)
    - [5.2. Milestone 2 — Hierarchical Parsing & Standardization](#52-milestone-2--hierarchical-parsing--standardization)
    - [5.3. Milestone 3 — Reference Matching Pipeline](#53-milestone-3--reference-matching-pipeline)
-6. [Đặc tả nhãn (Label Specification)](#6-đặc-tả-nhãn-label-specification)
+6. [Phân tích chi tiết từng giai đoạn trong pipeline matching](#6-phân-tích-chi-tiết-từng-giai-đoạn-trong-pipeline-matching)
+   - [6.1. Gán nhãn (Data Labeling)](#61-gán-nhãn-data-labeling)
+   - [6.2. Làm sạch dữ liệu (Data Cleaning / Preprocessing)](#62-làm-sạch-dữ-liệu-data-cleaning--preprocessing)
+   - [6.3. Trích xuất đặc trưng (Feature Engineering)](#63-trích-xuất-đặc-trưng-feature-engineering)
+   - [6.4. Mô hình hóa: 7 mô hình × 4 chính sách nhãn](#64-mô-hình-hóa-7-mô-hình--4-chính-sách-nhãn)
+   - [6.5. Chọn mô hình và đánh giá trên Valid – Test](#65-chọn-mô-hình-và-đánh-giá-trên-valid--test)
+   - [6.6. Xuất bảng predictions](#66-xuất-bảng-predictions)
 7. [Đặc trưng (Features)](#7-đặc-trưng-features) 
    - [7.1. Đóng khung bài toán và dữ liệu phân tích](#71-đóng-khung-bài-toán-và-dữ-liệu-phân-tích)
    - [7.2. Danh mục 11 feature và ý tưởng](#72-danh-mục-11-feature-và-ý-tưởng)
@@ -261,91 +267,41 @@ data/
 
 ### 5.3. Milestone 3 — Reference Matching Pipeline
 
-Toàn bộ M3 được đóng gói trong `src/m3_matching/pipeline/run_m3.py` và trình bày từng bước trong `src/m3_matching/notebooks/pipeline_matching.ipynb`. Phân tích dữ liệu làm cơ sở cho từng đặc trưng nằm trong `src/m3_matching/notebooks/feature_analysis.ipynb`.
+Toàn bộ M3 được đóng gói trong `src/m3_matching/pipeline/run_m3.py` và trình bày từng bước trong `src/m3_matching/notebooks/pipeline_matching.ipynb`. Số liệu và biểu đồ của từng bước nằm ở [mục 6](#6-phân-tích-chi-tiết-từng-giai-đoạn-trong-pipeline-matching); phân tích đặc trưng nằm ở [mục 7](#7-đặc-trưng-features).
 
-#### 5.3.1. Định hình bài toán & Tạo tập ứng viên
-
-* Bài toán được đặt ở dạng **xếp hạng (learning to rank)**. Mỗi entry BibTeX là một truy vấn; tập ứng viên là toàn bộ reference có arXiv ID của **chính bài đó** trong bảng `references`. Mỗi entry có tối đa một ứng viên đúng.
-* Việc khớp chỉ diễn ra trong phạm vi một bài nên tập ứng viên vốn nhỏ, không cần bước blocking riêng. Không bỏ ứng viên nào trước khi xếp hạng, nhờ đó không có đáp án nào bị loại khỏi top-5 từ đầu.
-* Mỗi bài được biểu diễn bằng một tensor kích thước `(m entry, n ứng viên, 11 đặc trưng)`. Mô hình chấm điểm từng cặp, điểm chỉ được so sánh trong cùng một entry để lấy top-5.
-* Mỗi entry chỉ có một ứng viên đúng giữa nhiều ứng viên sai, nên lớp dữ liệu rất lệch. Vì vậy mô hình không được đánh giá bằng accuracy mà bằng MRR@5 và hit@1.
-
-#### 5.3.2. Làm sạch dữ liệu (Data Cleaning)
-
-Mỗi entry và mỗi ứng viên được làm sạch độc lập trước khi so khớp:
-
-* **Tiêu đề:** bỏ lệnh LaTeX, đổi ký tự có dấu và mã dấu LaTeX về ASCII, đưa về chữ thường, bỏ dấu câu và stopword.
-* **Tác giả:** chuẩn hóa mỗi tên về cặp (họ, chữ cái đầu của tên), nên "Kaiming He" và "He, K." cho cùng một khóa; bỏ "et al.".
-* **Năm và ngày:** lấy từ trường `year` hoặc chuỗi thô; arXiv ID được loại trước để chuỗi "1806.01234" không bị đọc thành năm 1806.
-* **arXiv ID:** trích từ `url`, `doi`, `journal` và chuỗi thô của entry; phía ứng viên được chuẩn hóa cùng quy tắc (bỏ tiền tố `arXiv:`, bỏ hậu tố phiên bản).
-* **Câu trích dẫn:** từ cây M2, lấy các câu chứa `\cite{key}` của từng entry cùng ngày của phiên bản đầu tiên trích dẫn entry đó.
-
-#### 5.3.3. Gán nhãn (Labeling)
-
-* **Gán nhãn thủ công:** mỗi thành viên chọn ngẫu nhiên (theo seed) các bài trong dải ID của mình có số entry và số ứng viên đủ lớn. Với mỗi bài, hệ thống sinh một phiếu Excel, mỗi dòng là một entry kèm danh sách thả xuống các ứng viên; người gán chọn ứng viên đúng hoặc xác nhận không có. Một số bài được hai người cùng gán để đo mức đồng thuận. Mỗi bài gán thủ công có ít nhất 20 entry khớp.
-* **Gán nhãn tự động:** chọn ngẫu nhiên 10% số bài ngoài nhóm thủ công trong dải của mỗi thành viên. Mỗi entry được thử lần lượt chuỗi luật sau, dừng ở luật đầu tiên khớp:
-  1. `arxiv_in_url`: arXiv ID của ứng viên xuất hiện trong `url`/`doi`/`journal` của entry.
-  2. `title_lev_compact>=1.00|any`: tiêu đề trùng khớp hoàn toàn sau chuẩn hóa và có ít nhất một họ tác giả chung.
-  3. `title_lev>=0.90|m0.05|any|mutual`: độ giống Levenshtein đủ cao, cách xa ứng viên đứng thứ hai, có họ tác giả chung, và hai bên chọn nhau theo cả hai chiều.
-
-  Các ngưỡng được chọn trên nhãn thủ công theo hướng ưu tiên precision, vì nhãn sai gây hại cho huấn luyện nhiều hơn nhãn thiếu. Các entry không thỏa luật nào được đánh dấu `unresolved`.
-
-#### 5.3.4. Chia tập dữ liệu
-
-* Việc chia tập thực hiện **theo bài báo** để các entry của cùng một bài không xuất hiện ở hai tập, tránh rò rỉ dữ liệu.
-* Mỗi thành viên góp 1 bài thủ công và 1 bài tự động vào Valid, tương tự cho Test; toàn bộ bài còn lại thuộc Train. Thứ tự chọn cố định theo seed để kết quả tái lập được.
-
-#### 5.3.5. Kỹ thuật trích xuất đặc trưng (Feature Engineering)
-
-11 đặc trưng được tính cho mỗi cặp (entry, ứng viên), chia thành 5 nhóm. Định nghĩa đầy đủ và lý do lựa chọn nằm ở [mục 7.2](#7.2-danh-mục-11-feature-và-ý-tưởng).
-
-* **Đặc trưng định danh:** arXiv ID ghi sẵn trong entry có trùng ID ứng viên hay không.
-* **Đặc trưng tương đồng từ vựng trên tiêu đề:** Levenshtein chuẩn hóa, Jaccard trigram ký tự, mức chứa chuỗi con (partial ratio), cosine TF-IDF. Bốn thước đo bổ sung cho nhau trước các trường hợp tiêu đề bị rút gọn, thêm phụ đề, sai chính tả hoặc còn mã LaTeX.
-* **Đặc trưng tác giả:** trùng họ tác giả đầu, Jaccard trên tập họ tác giả.
-* **Đặc trưng thời gian:** chênh lệch năm đã chuẩn hóa.
-* **Đặc trưng ngữ cảnh từ cây M2:** độ tương đồng giữa câu trích dẫn và tiêu đề ứng viên, sự xuất hiện họ tác giả ứng viên trong câu trích dẫn, và tính khả thi về thời gian (ứng viên phải được nộp trước ngày phiên bản đầu tiên trích dẫn entry).
-
-Giá trị thiếu được để NaN và điền theo ý nghĩa của từng đặc trưng chứ không theo trung vị: `year_diff` và `temporal_feasible` nhận giá trị trung tính 0,5, các đặc trưng còn lại nhận 0, để "thiếu dữ liệu" không bị coi là "rất giống".
-
-#### 5.3.6. Chính sách sử dụng nhãn khi huấn luyện
-
-Nhãn tự động nhiều hơn nhãn thủ công rất nhiều và được sinh từ chính các tín hiệu mà đặc trưng đo lường, nên có nguy cơ mô hình chỉ học lại luật gán nhãn. Bốn chính sách được so sánh:
-
-| Chính sách | Dữ liệu huấn luyện | Trọng số | Che đặc trưng |
-| :--- | :--- | :--- | :--- |
-| A | Chỉ entry thủ công khớp | Như nhau | – |
-| B(ρ) | Thủ công + tự động khớp | Tổng trọng số tự động = ρ × tổng thủ công | `arxiv_id_in_fields` ở entry do luật `arxiv_in_url` gán |
-| C | Như B với ρ = 1 | Tổng trọng số hai nguồn bằng nhau | Như B |
-| D | Như C | Như C | Như B, thêm 4 đặc trưng tiêu đề ở entry do luật tiêu đề gán |
-
-Mỗi entry tự động có trọng số `ρ · N_manual / N_auto`. Việc che đặc trưng (đặt NaN) ở đúng các entry được gán bởi luật dựa trên chính đặc trưng đó buộc mô hình học từ các tín hiệu khác. So sánh D với C cho biết mô hình có phụ thuộc vào luật tiêu đề hay không.
-
-#### 5.3.7. Mô hình hóa
-
-| Mô hình | Kiểu học | Ý tưởng |
-| :--- | :--- | :--- |
-| Naive baseline | Không học | Xếp theo `title_lev_sim` |
-| Logistic Regression (`logreg`) | Pointwise | Phân loại từng cặp đúng/sai, cân bằng trọng số lớp |
-| Conditional Logit (`cond_logit`) | Listwise | Softmax trên tập ứng viên của từng entry, phạt L2 |
-| Pairwise Logistic (`pairwise_lr`) | Pairwise | Học trên hiệu đặc trưng giữa đáp án và từng ứng viên sai |
-| Random Forest (`rf`) | Pointwise | Tập hợp cây quyết định, bắt được quan hệ phi tuyến giữa các đặc trưng |
-| LightGBM (`lgbm`) | Pointwise | Gradient boosting trên cây, xử lý trực tiếp giá trị thiếu |
-| LightGBM LambdaRank (`lgbm_rank`) | Listwise | Cùng nền LightGBM, tối ưu trực tiếp mục tiêu xếp hạng |
-| Rank Fusion (`fusion`) | Kết hợp | Reciprocal rank fusion của `logreg` và `lgbm_rank` |
-
-Nhóm dùng các mô hình tuyến tính và mô hình cây thay cho mô hình pretrained/LLM để kết quả giải thích được qua hệ số và độ quan trọng đặc trưng, đồng thời chạy được trên Google Colab CPU.
-
-#### 5.3.8. Chọn mô hình & Đánh giá
-
-* **Tập chọn mô hình không dùng Test:** gồm các bài Train-thủ công được chấm qua GroupKFold theo bài, hợp với toàn bộ Valid. Mọi cấu hình (mô hình × chính sách) được chấm trên cùng tập entry.
-* **So sánh có kiểm định:** chênh lệch MRR giữa hai cấu hình được ước lượng bằng bootstrap lấy mẫu lại theo bài, vì các entry trong cùng bài tương quan với nhau.
-* **Quy tắc 1-SE:** trong các cấu hình cách cấu hình tốt nhất không quá một sai số chuẩn, chọn cấu hình đơn giản nhất (chính sách A < B < C < D; mô hình `logreg` < `cond_logit` < `pairwise_lr` < `rf` < `lgbm` < `lgbm_rank` < `fusion`). Mô hình cuối phải thắng Naive baseline với khoảng tin cậy của chênh lệch nằm hoàn toàn trên 0.
-* **Độ đo:** MRR@5 = (1/|Q|) · Σ 1/rank_i, với rank_i là vị trí của đáp án trong top-5 (ngoài top-5 tính 0). Chỉ các entry `matched` được dùng để huấn luyện và được tính vào |Q|. Kết quả được báo cáo riêng cho bài thủ công (kết luận chính), bài tự động, các entry không ghi arXiv ID (`no_id`, `manual_no_id`, nơi cần khớp mờ thực sự), và một phép thử che `arxiv_id_in_fields` (`masked_manual`).
-* **Xuất kết quả:** mô hình cuối dự đoán top-5 cho mọi entry của mọi bài Train/Valid/Test và ghi bảng `predictions`; các entry Valid/Test có đáp án không đứng hạng 1 được ghi vào `errors.csv` để phân tích lỗi.
+* **Định hình bài toán dạng xếp hạng (Learning to Rank):**
+  * Mỗi entry BibTeX là một truy vấn; tập ứng viên là toàn bộ reference có arXiv ID của **chính bài đó**, nên không cần bước blocking và không đáp án nào bị loại trước khi xếp hạng.
+  * Mỗi bài là một tensor `(m entry, n ứng viên, 11 đặc trưng)`; điểm chỉ được so sánh trong cùng một entry để lấy top-5. Mỗi entry có tối đa một ứng viên đúng nên lớp rất lệch; độ đo là MRR@5 và hit@1, không dùng accuracy.
+* **Gán nhãn hai tầng:**
+  * *Thủ công:* mỗi thành viên gán 7 bài qua phiếu Excel có danh sách thả xuống các ứng viên, mỗi bài ít nhất 20 entry khớp. Đây là nhãn chuẩn cho mọi kết luận chính.
+  * *Tự động:* mỗi thành viên lấy 600 bài khác, áp chuỗi luật ưu tiên precision (`arxiv_in_url` → tiêu đề trùng khớp + chung họ tác giả → Levenshtein ≥ 0,90 có điều kiện chọn nhau hai chiều). Entry không thỏa luật nào được đánh dấu `unresolved`, không đoán.
+* **Chia tập theo bài báo:** mỗi thành viên góp 1 bài thủ công + 1 bài tự động vào Valid, tương tự cho Test, còn lại thuộc Train; entry của cùng một bài không bao giờ nằm ở hai tập.
+* **Làm sạch tách khỏi trích xuất đặc trưng:** gói `preprocessing/` đưa tiêu đề, tác giả, năm, arXiv ID và câu trích dẫn về dạng chuẩn; gói `features/` chỉ tính 11 đặc trưng trên dữ liệu đã làm sạch. Giá trị thiếu được điền theo ý nghĩa của từng đặc trưng chứ không theo trung vị.
+* **Kiểm soát nhãn tự động khi huấn luyện:** nhãn tự động nhiều gấp hơn 100 lần nhãn thủ công và sinh từ chính các tín hiệu mà đặc trưng đo, nên pipeline so sánh 4 chính sách (A, B, C, D): giảm trọng số nhãn tự động về ngang nhãn thủ công và che đúng đặc trưng mà luật đã dùng, để mô hình không học lại luật.
+* **Mô hình dễ giải thích, chọn mô hình không dùng Test:**
+  * 7 mô hình tuyến tính và cây (pointwise, pairwise, listwise, fusion) cùng Naive baseline, chạy được trên Google Colab CPU, giải thích được qua hệ số và độ quan trọng đặc trưng.
+  * Mọi cấu hình mô hình × chính sách được chấm trên cùng một tập chọn (CV theo bài trên Train-thủ công + Valid). So sánh bằng bootstrap theo bài, chọn bằng quy tắc 1-SE, và mô hình cuối phải thắng Naive với khoảng tin cậy nằm hẳn trên 0. Test chỉ dùng để báo cáo.
+* **Xuất kết quả:** mô hình cuối dự đoán top-5 cho mọi entry của mọi bài và ghi bảng `predictions`; các ca xếp sai trên Valid/Test được ghi vào `errors.csv`.
 
 ---
 
-## 6. Đặc tả nhãn (Label Specification)
+## 6. Phân tích chi tiết từng giai đoạn trong pipeline matching
+
+Mọi con số trong mục này lấy từ thư mục nhãn `data/labels/m3_label_result/` (3.035 file) và thư mục kết quả của **một lần chạy đầy đủ `pipeline_matching.ipynb` trên Google Colab CPU (116 phút)**. Biểu đồ viết bằng Mermaid, GitHub hiển thị trực tiếp.
+
+| Giai đoạn | Bước trong notebook | File kết quả dùng để phân tích |
+| :--- | :--- | :--- |
+| [6.1. Gán nhãn](#61-gán-nhãn-data-labeling) | CLI gán nhãn, bước 1–3 | file nhãn JSON, `split_summary.csv` |
+| [6.2. Làm sạch dữ liệu](#62-làm-sạch-dữ-liệu-data-cleaning--preprocessing) | 4 | thống kê trong `feature_analysis.ipynb` |
+| [6.3. Trích xuất đặc trưng](#63-trích-xuất-đặc-trưng-feature-engineering) | 5 | `feature_importance.csv`, mục 7 |
+| [6.4. Mô hình hóa](#64-mô-hình-hóa-7-mô-hình--4-chính-sách-nhãn) | 6–7 | `policy_stats.csv`, `ablation_valid.csv` |
+| [6.5. Chọn mô hình và đánh giá](#65-chọn-mô-hình-và-đánh-giá-trên-valid--test) | 8–9 | `policy_selection.csv`, `selection.csv`, `results.csv`, `per_publication.csv` |
+| [6.6. Xuất predictions](#66-xuất-bảng-predictions) | 10 | `predictions.parquet`, `errors.csv` |
+
+### 6.1. Gán nhãn (Data Labeling)
+
+#### 6.1.1. Định dạng file nhãn
+
 Mỗi bài có nhãn được lưu trong một file `data/labels/<yymm-nnnnn>.json`:
 
 ```json
@@ -374,6 +330,326 @@ Mỗi bài có nhãn được lưu trong một file `data/labels/<yymm-nnnnn>.js
 * entry `matched`: hàng có đúng một ô "yes" tại cột `groundtruth_arxiv_id`, các ô còn lại "no";
 * entry `no_match_confirmed`: toàn bộ hàng là "no";
 * entry `unresolved`: hàng không được gán nhãn và không dùng cho huấn luyện hay đánh giá.
+
+#### 6.1.2. Kết quả gán nhãn
+
+| Nguồn | Bài | Entry | `matched` | `no_match_confirmed` | `unresolved` | Entry `matched` mỗi bài (min / trung vị / max) |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| Thủ công | 35 | 1.222 | 910 (74,5%) | 312 (25,5%) | 0 | 20 / 26 / 33 |
+| Tự động | 3.000 | 161.646 | 67.126 (41,5%) | 0 | 94.520 (58,5%) | 0 / 15,5 / 239 |
+
+* **Nhãn thủ công:** mỗi thành viên gán 7 bài, từ 222 đến 263 entry mỗi người (Bảo 263, Nhi 251, Kiệt 246, Kiên 240, Khang 222). Mọi bài đều đạt ngưỡng tối thiểu 20 entry khớp. Một phần tư số entry thủ công được xác nhận là không có reference đúng trong pool, nên mô hình phải học cả trường hợp "không có đáp án" chứ không chỉ chọn ứng viên giống nhất.
+* **Nhãn tự động:** mỗi thành viên lấy 600 bài ngoài nhóm thủ công. Chuỗi luật dừng ở luật đầu tiên khớp:
+
+**Hình 6.1. Phân bố 67.126 entry tự động theo luật đã gán**
+
+```mermaid
+pie showData title Hình 6.1 · Entry tự động theo luật gán nhãn
+    "title_lev_compact>=1.00|any (tiêu đề trùng khớp)" : 39643
+    "arxiv_in_url (ID arXiv ghi trong entry)" : 27025
+    "title_lev>=0.90|m0.05|any|mutual" : 458
+```
+
+#### 6.1.3. Kiểm định chuỗi luật trên nhãn thủ công
+
+Chuỗi luật được chạy lại trên 35 bài thủ công và so với nhãn người gán (`auto_label evaluate --gold-labels`):
+
+| Luật (chạy riêng) | Số lần gán | Gán đúng | Gán sai reference | Gán cho entry không có đáp án | Precision | Recall |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `arxiv_in_url` | 254 | 251 | 0 | 3 | 98,8% | 27,6% |
+| `title_lev_compact>=1.00\|any` | 756 | 753 | 0 | 3 | 99,6% | 82,8% |
+| `title_lev>=0.90\|m0.05\|any\|mutual` | 754 | 754 | 0 | 0 | 100% | 82,9% |
+| **Chuỗi mặc định** | **799** | **796** | **0** | **3** | **99,6%** | **87,5%** |
+
+**Hình 6.2. Precision và recall của từng luật trên 910 entry thủ công có đáp án**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#13315C, #5B8BC9"}}}}%%
+xychart-beta
+    title "Hình 6.2 · Precision (đường đậm) và recall (đường nhạt), %"
+    x-axis ["arxiv_in_url", "title_compact", "title_lev_mutual", "Chuỗi mặc định"]
+    y-axis "%" 0 --> 100
+    line [98.8, 99.6, 100, 99.6]
+    line [27.6, 82.8, 82.9, 87.5]
+```
+
+**Nhận xét**
+
+* Chuỗi luật **không bao giờ gán nhầm sang một reference khác** (0 ca "gán sai reference"). Cả 3 lỗi đều là gán đáp án cho entry mà người gán xác nhận không có reference đúng, nên precision đạt 99,6%.
+* Recall 87,5%: khoảng 1/8 entry có đáp án bị để `unresolved`. Đây là đánh đổi có chủ ý: nhãn sai gây hại cho huấn luyện nhiều hơn nhãn thiếu.
+* `arxiv_in_url` chính xác nhưng phủ hẹp (27,6%), luật tiêu đề phủ phần lớn còn lại. Vì vậy 59,1% nhãn tự động đến từ luật tiêu đề trùng khớp và 40,3% từ luật ID (Hình 6.1); luật Levenshtein chỉ thêm 0,7%.
+* Hệ quả: nhãn tự động lệch về các entry "dễ" (ID ghi sẵn hoặc tiêu đề trùng khớp). Đây là lý do mọi kết luận chính dựa trên nhãn thủ công và lý do cần các chính sách nhãn ở mục 6.4.
+* Ngưỡng của luật được chọn trên chính 35 bài này, nên precision 99,6% là ước lượng lạc quan. Tỉ lệ `unresolved` ở bài tự động (58,5%) cao hơn ở bài thủ công khi chạy luật (423/1.222 = 34,6%); suy ra bài tự động có nhiều entry không có reference arXiv hơn, vì chúng không được lọc theo số entry và số ứng viên như bài thủ công.
+
+#### 6.1.4. Chia tập
+
+| Tập | Bài thủ công | Bài tự động | Entry `matched` thủ công | Entry `matched` tự động |
+| :--- | ---: | ---: | ---: | ---: |
+| Train | 25 | 2.990 | 649 | 66.861 |
+| Valid | 5 | 5 | 129 | 161 |
+| Test | 5 | 5 | 132 | 104 |
+
+Mỗi thành viên góp đúng 5 bài thủ công + 598 bài tự động vào Train, 1 + 1 vào Valid và 1 + 1 vào Test (`split_summary.csv`), nên mỗi tập có đủ bài của cả 5 dải ID. Valid và Test chỉ có 10 bài mỗi tập; mục 6.5 cho thấy điều này làm hai tập gần bão hòa.
+
+### 6.2. Làm sạch dữ liệu (Data Cleaning / Preprocessing)
+
+Gói `src/m3_matching/preprocessing/` làm sạch độc lập từng entry và từng ứng viên trước khi tính đặc trưng, rồi ghi thống kê ra `preprocess_stats.csv`.
+
+| Trường | Cách làm sạch | Vấn đề trong dữ liệu mà bước này xử lý |
+| :--- | :--- | :--- |
+| Tiêu đề | bỏ lệnh LaTeX, đổi ký tự có dấu và mã dấu LaTeX về ASCII, chữ thường, bỏ dấu câu và stopword | tiêu đề BibTeX dính `{\"o}`, `\textit{}`, MathML; viết hoa khác nhau |
+| Tác giả | đưa mỗi tên về (họ, chữ cái đầu tên); bỏ "et al." | "Kaiming He" và "He, K." phải cho cùng một khóa |
+| Năm, ngày | lấy từ `year` hoặc chuỗi thô, loại arXiv ID trước khi tìm năm | chuỗi "1806.01234" không được đọc thành năm 1806 |
+| arXiv ID | trích từ `url`, `doi`, `journal`, chuỗi thô; bỏ tiền tố `arXiv:` và hậu tố phiên bản | `arXiv:2306.01708v2`, `arxiv.org/abs/...`, DOI `10.48550/arXiv...` |
+| Câu trích dẫn | lấy các câu chứa `\cite{key}` trong cây M2 cùng ngày phiên bản đầu tiên trích dẫn entry | cung cấp ngữ cảnh và mốc thời gian cho nhóm đặc trưng ngữ cảnh |
+
+**Hình 6.3. Đặc điểm dữ liệu sau làm sạch (nhóm manual, trừ cột tên viết tắt)**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#1E4E8C"}}}}%%
+xychart-beta
+    title "Hình 6.3 · Tỉ lệ entry / tên theo từng đặc điểm, %"
+    x-axis ["Entry ghi arXiv ID", "Entry thiếu tiêu đề", "Tên tắt (BibTeX)", "Tên tắt (references)", "Entry có câu cite"]
+    y-axis "%" 0 --> 100
+    bar [24.7, 6.4, 43.5, 76.2, 99.0]
+```
+
+**Nhận xét**
+
+* **Chuẩn hóa tác giả theo họ là bắt buộc:** 43,5% tên trong BibTeX và 76,2% tên trong references của Semantic Scholar ở dạng viết tắt, nên so cả chuỗi tên sẽ trượt phần lớn cặp đúng. Sau chuẩn hóa, họ tác giả đầu trùng ở 93,4% đáp án manual nhưng chỉ 1,2% ứng viên sai (mục 7.3.3).
+* **Trích arXiv ID chỉ có ích ở một phần tư entry manual** (24,7%; 40,3% ở auto). Khi có, ID đúng ở 100% trường hợp, nên bước trích này phải bắt mọi biến thể (`url`, `doi`, `journal`, chuỗi thô) mà không đọc nhầm thành năm.
+* **6,4% entry manual thiếu tiêu đề** sau làm sạch (1,2% ở auto). Với các entry này, mọi đặc trưng tiêu đề bị thiếu và mô hình phải dựa vào tác giả, năm và ngữ cảnh.
+* **Ngữ cảnh từ cây M2 phủ gần hết:** 99,0% entry manual có câu trích dẫn và 100% có ngày trích dẫn, nên nhóm đặc trưng ngữ cảnh luôn tính được.
+* Năm thiếu ở 1,0% cặp đúng; khoảng 10% hàng có ít nhất một ứng viên thiếu năm hoặc ngày. Các giá trị thiếu được giữ NaN ở bước này và chỉ được điền khi huấn luyện (mục 7.4).
+
+### 6.3. Trích xuất đặc trưng (Feature Engineering)
+
+Gói `src/m3_matching/features/` tính 11 đặc trưng cho mỗi cặp (entry, ứng viên) trên dữ liệu đã làm sạch. Trên 3.035 bài có nhãn, pipeline dựng **6.087.005 cặp**.
+
+| Nhóm | Đặc trưng | Ý tưởng |
+| :--- | :--- | :--- |
+| ID | `arxiv_id_in_fields` | ID của ứng viên có ghi sẵn trong entry |
+| Tiêu đề | `title_lev_sim`, `title_char3_jaccard`, `title_containment`, `title_tfidf_cos` | 4 thước đo bổ sung nhau trước tiêu đề bị rút gọn, thêm phụ đề, sai chính tả |
+| Tác giả | `first_author_match`, `author_surname_jaccard` | so theo họ, chịu được viết tắt và đổi thứ tự |
+| Năm | `year_diff` | chênh năm chuẩn hóa, preprint và bản xuất bản có thể lệch 1 năm |
+| Ngữ cảnh (cây M2) | `ctx_title_tfidf`, `ctx_author_in_text`, `temporal_feasible` | câu trích dẫn so với tiêu đề, họ tác giả trong câu, ứng viên phải có trước ngày trích dẫn |
+
+Giá trị thiếu: `year_diff` và `temporal_feasible` điền 0,5 (trung tính), các đặc trưng còn lại điền 0.
+
+> **Phân tích chi tiết hơn ở phần 7:** định nghĩa đầy đủ, insight dữ liệu theo nhóm, tỉ lệ thiếu, sức phân biệt, tương quan, ablation, độ nhạy giá trị điền và phân tích lỗi.
+
+### 6.4. Mô hình hóa: 7 mô hình × 4 chính sách nhãn
+
+#### 6.4.1. Bảy mô hình
+
+| Mô hình | Kiểu học | Cấu hình chính |
+| :--- | :--- | :--- |
+| Naive baseline | Không học | Xếp theo `title_lev_sim`, mốc so sánh |
+| Logistic Regression (`logreg`) | Pointwise | `class_weight="balanced"` |
+| Conditional Logit (`cond_logit`) | Listwise | Softmax trên pool của từng entry, phạt L2 |
+| Pairwise Logistic (`pairwise_lr`) | Pairwise | Cặp (đáp án, ứng viên sai) trong cùng entry |
+| Random Forest (`rf`) | Pointwise | 100 cây, `min_samples_leaf=50` |
+| LightGBM (`lgbm`) | Pointwise | 200 cây, nhận NaN trực tiếp |
+| LightGBM LambdaRank (`lgbm_rank`) | Listwise | Tối ưu trực tiếp thứ hạng |
+| Rank Fusion (`fusion`) | Kết hợp | Reciprocal rank fusion của `logreg` và `lgbm_rank` |
+
+#### 6.4.2. Bốn chính sách nhãn
+
+Nhãn tự động nhiều hơn nhãn thủ công rất nhiều và sinh từ chính các tín hiệu mà đặc trưng đo, nên có nguy cơ mô hình chỉ học lại luật. Mỗi entry tự động nhận trọng số `ρ · N_manual / N_auto` trong hàm loss, và đặc trưng mà luật đã dùng được che (đặt NaN) ở đúng entry do luật đó gán.
+
+| Chính sách | Dữ liệu huấn luyện | Trọng số | Che đặc trưng |
+| :--- | :--- | :--- | :--- |
+| A | Chỉ entry thủ công khớp | Như nhau | – |
+| B(ρ = 0,5) | Thủ công + tự động khớp | Tổng trọng số tự động = 0,5 × tổng thủ công | `arxiv_id_in_fields` ở entry do luật `arxiv_in_url` gán |
+| C | Như B với ρ = 1 | Tổng trọng số hai nguồn bằng nhau | Như B |
+| D | Như C | Như C | Như B, thêm 4 đặc trưng tiêu đề ở entry do luật tiêu đề gán |
+
+Batch huấn luyện thực tế (`policy_stats.csv`):
+
+| Chính sách | Entry thủ công | Entry tự động | Số cặp | Trọng số / entry tự động | Tổng trọng số tự động | Entry che (luật URL) | Entry che (luật tiêu đề) |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 649 | 0 | 18.649 | – | 0 | 0 | 0 |
+| B | 649 | 66.861 | 3.334.106 | 0,004853 | 324,5 | 26.948 | 0 |
+| C | 649 | 66.861 | 3.334.106 | 0,009707 | 649,0 | 26.948 | 0 |
+| D | 649 | 66.861 | 3.334.106 | 0,009707 | 649,0 | 26.948 | 39.913 |
+
+**Hình 6.4. Đặc trưng bị che ở 66.861 entry tự động dưới chính sách D**
+
+```mermaid
+pie showData title Hình 6.4 · Entry tự động bị che đặc trưng ở chính sách D
+    "Luật URL: che arxiv_id_in_fields" : 26948
+    "Luật tiêu đề: che 4 đặc trưng tiêu đề" : 39913
+```
+
+* Thêm nhãn tự động làm số entry tăng **103 lần** (649 → 67.510) và số cặp tăng **179 lần** (18.649 → 3.334.106). Nếu mỗi entry nặng 1, hàm loss gần như chỉ còn nhãn tự động; trọng số 0,0097 mỗi entry kéo tổng trọng số tự động về đúng **649 = tổng thủ công** ở C và D.
+* Số ứng viên trung bình mỗi entry cũng đổi: 28,7 ở A so với 49,4 ở B–D, tức bài tự động có pool lớn hơn và mô hình gặp nhiều ứng viên sai hơn cho mỗi đáp án.
+* 26.948 + 39.913 = 66.861: ở chính sách D, **mọi entry tự động đều bị che chính đặc trưng mà luật đã dùng để sinh ra nó** (Hình 6.4).
+
+#### 6.4.3. Lưới 28 cấu hình
+
+Mỗi cấu hình được huấn luyện trên Train và chấm trên **tập chọn** gồm 5 fold CV theo bài trên Train-thủ công (649 entry) cộng toàn bộ Valid (290 entry): **939 entry, 35 bài**. Test không tham gia (`ablation_valid.csv`).
+
+**Hình 6.5. MRR@5 trên tập chọn của 7 mô hình × 4 chính sách nhãn**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#A9C4E8, #5B8BC9, #1E4E8C, #0B1F3A"}}}}%%
+xychart-beta
+    title "Hình 6.5 · MRR@5 tập chọn của 28 cấu hình"
+    x-axis ["LogReg", "CondLogit", "PairwiseLR", "RandForest", "LightGBM", "LambdaRank", "RRF"]
+    y-axis "MRR@5 (939 entry, 35 bài)" 0.992 --> 0.997
+    line [0.9948, 0.9957, 0.9952, 0.9945, 0.9940, 0.9931, 0.9940]
+    line [0.9956, 0.9952, 0.9950, 0.9937, 0.9936, 0.9938, 0.9948]
+    line [0.9956, 0.9952, 0.9952, 0.9937, 0.9939, 0.9941, 0.9953]
+    line [0.9961, 0.9947, 0.9947, 0.9939, 0.9944, 0.9949, 0.9954]
+```
+
+Bốn đường, từ nhạt đến đậm: chính sách **A**, **B**, **C**, **D**.
+
+**Nhận xét**
+
+* 28 cấu hình nằm trong khoảng **0,9931 – 0,9961**. Chênh lệch lớn nhất 0,003 tương đương khoảng 3 đơn vị reciprocal rank trên 939 entry, tức chỉ vài entry bị xếp đáp án ở hạng 2 thay vì hạng 1.
+* Trên phần Valid, **mọi cấu hình đều đạt 1,000**. Toàn bộ khác biệt đến từ 649 entry của CV Train-thủ công (0,9900 – 0,9944).
+* Chính sách tác động không đồng đều:
+  * Logistic Regression, LightGBM, LambdaRank và RRF đạt cao nhất ở **D**. Mức tăng từ A lên D: +0,0013 (Logistic Regression), +0,0004 (LightGBM), +0,0018 (LambdaRank), +0,0014 (RRF). LambdaRank hưởng lợi nhiều nhất vì ở A nó thấp nhất cả lưới (0,9931): 649 entry là quá ít cho mô hình cây xếp hạng.
+  * Conditional Logit, Pairwise Logistic và Random Forest cao nhất ở **A**; thêm nhãn tự động làm chúng giảm nhẹ (Conditional Logit 0,9957 → 0,9947 ở D, Random Forest 0,9945 → 0,9937 ở B/C).
+  * So với C, che thêm 4 đặc trưng tiêu đề (D) tăng MRR ở 5/7 mô hình (nhiều nhất +0,0008 ở LambdaRank) và chỉ giảm 0,0005 ở Conditional Logit và Pairwise Logistic: chặn mô hình học lại luật tiêu đề nhìn chung có lợi.
+* B và C cho kết quả giống hệt nhau ở Logistic Regression, Random Forest và Conditional Logit: chỉ đổi ρ từ 0,5 lên 1 không đổi thứ hạng; khác biệt chỉ xuất hiện khi che thêm đặc trưng tiêu đề.
+* Chi phí: một cấu hình ở chính sách A mất dưới 0,1 phút (18.649 cặp); ở B–D mất khoảng 1 phút với mô hình tuyến tính và tới 9,6 phút với RRF. Lưới này chiếm 104 trên 116 phút của cả lần chạy.
+
+### 6.5. Chọn mô hình và đánh giá trên Valid – Test
+
+#### 6.5.1. Quy trình chọn (không dùng Test)
+
+1. **Chính sách của từng mô hình:** bootstrap ghép cặp theo bài (2.000 lần) đo sai số chuẩn (SE) của khoảng cách tới chính sách tốt nhất; trong các chính sách nằm trong 1 SE, chọn chính sách đơn giản nhất (A < B < C < D).
+2. **So với Naive baseline:** chênh lệch MRR@5 và khoảng tin cậy 90% bootstrap theo bài; mô hình phải thắng với CI90 nằm hẳn trên 0.
+3. **Mô hình cuối:** trong các mô hình thắng baseline, áp quy tắc 1-SE theo độ phức tạp (`logreg` < `cond_logit` < `pairwise_lr` < `rf` < `lgbm` < `lgbm_rank` < `fusion`).
+
+**Hình 6.6. MRR@5 trên tập chọn của từng mô hình với chính sách đã chọn, so với Naive baseline**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#13315C"}}}}%%
+xychart-beta
+    title "Hình 6.6 · MRR@5 tập chọn với chính sách đã chọn"
+    x-axis ["LogReg (D)", "CondLogit (A)", "PairwiseLR (A)", "RandForest (A)", "LightGBM (A)", "LambdaRank (D)", "RRF (C)", "Naive"]
+    y-axis "MRR@5" 0.88 --> 1.0
+    bar [0.9961, 0.9957, 0.9952, 0.9945, 0.9940, 0.9949, 0.9953, 0.8961]
+```
+
+| Mô hình | Chính sách chọn | MRR@5 tập chọn | Δ so với Naive | CI90 | P(Δ ≤ 0) | Trong 1 SE của mô hình tốt nhất |
+| :--- | :---: | ---: | ---: | :--- | ---: | :---: |
+| **Logistic Regression ★** | D | **0,9961** | +0,0999 | [+0,038; +0,176] | 0 | ✓ |
+| Conditional Logit | A | 0,9957 | +0,0996 | [+0,038; +0,176] | 0 | ✓ |
+| Pairwise Logistic | A | 0,9952 | +0,0991 | [+0,038; +0,175] | 0 | |
+| Random Forest | A | 0,9945 | +0,0983 | [+0,038; +0,174] | 0 | |
+| LightGBM | A | 0,9940 | +0,0978 | [+0,038; +0,174] | 0 | |
+| LightGBM LambdaRank | D | 0,9949 | +0,0988 | [+0,038; +0,174] | 0 | ✓ |
+| Rank Fusion (RRF) | C | 0,9953 | +0,0991 | [+0,038; +0,175] | 0 | ✓ |
+| Naive baseline | – | 0,8961 | – | – | – | – |
+
+**Nhận xét**
+
+* Cách 1-SE chọn chính sách (`policy_selection.csv`):
+  * Logistic Regression giữ **D** vì A, B, C đều cách D hơn 1 SE. Với B và C thì sát ngưỡng: khoảng cách 0,00053 so với SE 0,00052.
+  * LambdaRank cũng giữ **D**.
+  * LightGBM và Random Forest có cả 4 chính sách nằm trong 1 SE, nên lấy **A** đơn giản nhất.
+  * RRF lấy **C** vì C chỉ cách D 0,00009.
+* Cả **7/7 mô hình thắng Naive có ý nghĩa**: Δ ≈ +0,10, cận dưới CI90 ≈ +0,038, không lần bootstrap nào cho Δ ≤ 0.
+* Khoảng cách giữa các mô hình (tối đa 0,0021) nhỏ hơn khoảng 50 lần so với khoảng cách tới Naive (Hình 6.6). CI90 của 7 mô hình gần như trùng nhau vì Δ chủ yếu đến từ cùng một nhóm bài mà Naive xếp sai, và các mô hình đều sửa được gần hết các entry đó. CI90 rộng vì bootstrap theo bài chỉ có 35 bài.
+* Naive đạt 1,000 trên Valid nhưng chỉ 0,896 trên tập chọn, nghĩa là trên phần CV Train-thủ công Naive chỉ khoảng **0,850**. Các bài Train-thủ công khó hơn hẳn Valid/Test, và đó là nơi mô hình học máy tạo ra khác biệt.
+* Bốn mô hình nằm trong 1 SE của mô hình tốt nhất. **Logistic Regression (chính sách D)** là mô hình đơn giản nhất trong nhóm đó và cũng có MRR cao nhất, nên được chọn làm mô hình cuối.
+
+#### 6.5.2. Đánh giá trên Valid và Test
+
+Các nhóm báo cáo: `overall`; `manual`, `auto` theo nguồn nhãn; `no_id` (entry không ghi arXiv ID, cần khớp mờ thực sự); `manual_no_id`; `masked_manual` (phép thử che `arxiv_id_in_fields` lúc đánh giá).
+
+| Nhóm (Test) | Số entry | Naive baseline | Logistic Regression (D) | 6 mô hình còn lại |
+| :--- | ---: | ---: | ---: | ---: |
+| overall | 236 | 0,9979 | 1,0000 | 1,0000 |
+| manual | 132 | 0,9962 | 1,0000 | 1,0000 |
+| auto | 104 | 1,0000 | 1,0000 | 1,0000 |
+| no_id | 165 | 0,9970 | 1,0000 | 1,0000 |
+| manual_no_id | 73 | 0,9932 | 1,0000 | 1,0000 |
+| masked_manual | 132 | 0,9962 | 1,0000 | 1,0000 |
+
+Trên Valid (290 entry: 129 thủ công, 161 tự động), mọi mô hình và cả Naive đều đạt 1,000 ở mọi nhóm.
+
+**Nhận xét**
+
+* Mọi mô hình đạt hit@1 = 1,000 trên Test. Naive chỉ sai ở **đúng một bài** (`2502.19930`: 1/27 entry có đáp án ở hạng 2, theo `per_publication.csv`).
+* Valid và Test **gần bão hòa**: mỗi tập chỉ 10 bài, 236–290 entry, nên không phân biệt được các mô hình. Kết luận so sánh dựa vào tập chọn (mục 6.5.1); Test chỉ xác nhận mô hình cuối không tệ hơn baseline trên dữ liệu chưa thấy.
+* Naive sai nhiều nhất ở `manual_no_id` (0,9932). Entry thủ công không ghi ID là ca khó nhất, và chính ở nhóm này mô hình cải thiện rõ nhất so với baseline.
+* `masked_manual` vẫn đạt 1,000: che `arxiv_id_in_fields` lúc đánh giá không làm mô hình sai, tức mô hình không phụ thuộc vào việc entry có ghi ID. Nhóm `no_id` (70% entry Test) cũng đạt 1,000.
+
+#### 6.5.3. Độ quan trọng đặc trưng của mô hình cuối
+
+Logistic Regression không chuẩn hóa thêm nhưng mọi đặc trưng nằm trong [0, 1], nên |hệ số| so sánh được trực tiếp giữa các đặc trưng (`feature_importance.csv`).
+
+**Hình 6.7. Độ quan trọng đặc trưng của mô hình cuối (Logistic Regression, chính sách D): |hệ số|**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#13315C"}}}}%%
+xychart-beta horizontal
+    title "Hình 6.7 · Logistic Regression (D): |hệ số|"
+    x-axis ["title_tfidf_cos", "arxiv_id_in_fields", "author_surname_jaccard", "title_containment", "first_author_match", "ctx_title_tfidf", "title_char3_jaccard", "year_diff", "title_lev_sim", "temporal_feasible", "ctx_author_in_text"]
+    y-axis "|hệ số|" 0 --> 8.5
+    bar [7.87, 7.83, 5.19, 4.42, 4.40, 3.83, 3.68, 3.67, 3.23, 0.13, 0.05]
+```
+
+**Hình 6.8. Độ quan trọng đặc trưng của LightGBM LambdaRank (chính sách D), để đối chiếu: số lần chia nút**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#5B8BC9"}}}}%%
+xychart-beta horizontal
+    title "Hình 6.8 · LightGBM LambdaRank (D): số lần chia nút"
+    x-axis ["author_surname_jaccard", "year_diff", "title_containment", "title_lev_sim", "ctx_title_tfidf", "title_tfidf_cos", "arxiv_id_in_fields", "first_author_match", "title_char3_jaccard", "temporal_feasible", "ctx_author_in_text"]
+    y-axis "Số lần chia" 0 --> 300
+    bar [291, 206, 156, 134, 116, 113, 92, 54, 35, 3, 0]
+```
+
+| Nhóm đặc trưng | Logistic Regression (D): tỉ trọng \|hệ số\| | LambdaRank (D): tỉ trọng số lần chia |
+| :--- | ---: | ---: |
+| Tiêu đề (4 đặc trưng) | 43,3% | 36,5% |
+| Tác giả (2 đặc trưng) | 21,6% | 28,7% |
+| ID | 17,7% | 7,7% |
+| Ngữ cảnh (3 đặc trưng) | 9,1% | 9,9% |
+| Năm | 8,3% | 17,2% |
+
+**Nhận xét**
+
+* **Mô hình cuối dựa chủ yếu vào tiêu đề** (43,3% tổng |hệ số|), sau đó là tác giả (21,6%) và ID (17,7%). Hai đặc trưng mạnh nhất là `title_tfidf_cos` (7,87) và `arxiv_id_in_fields` (7,83).
+* `arxiv_id_in_fields` vẫn có hệ số lớn dù bị che ở chính sách D, vì D chỉ che nó ở 26.948 entry do luật URL gán; ở entry thủ công và entry do luật tiêu đề gán, nó vẫn được giữ. Mô hình học được rằng khi entry ghi ID thì ID gần như chắc chắn đúng, còn khi không có ID thì dựa vào tiêu đề và tác giả. Điều này khớp với kết quả `no_id` = 1,000.
+* 4 đặc trưng tiêu đề tương quan mạnh (mục 7.6) nên chia nhau trọng số (3,2 – 7,9 mỗi đặc trưng); cần đọc theo nhóm. `title_lev_sim`, đặc trưng duy nhất của Naive, có hệ số nhỏ nhất trong nhóm (3,23): khi đã có TF-IDF và containment, mô hình cần rất ít thông tin thêm từ khoảng cách Levenshtein.
+* LambdaRank đặt nặng tác giả (28,7%) và năm (17,2%) hơn: mô hình cây dùng `author_surname_jaccard` (291 lần chia) và `year_diff` (206) để tách các ứng viên có tiêu đề gần giống nhau.
+* `ctx_author_in_text` và `temporal_feasible` gần như không được dùng ở cả hai mô hình (|hệ số| 0,05 và 0,13; 0 và 3 lần chia), khớp với ablation ở mục 7.7. Ngược lại, `ctx_title_tfidf` vẫn chiếm 8,6% ở mô hình cuối.
+
+### 6.6. Xuất bảng predictions
+
+Mô hình cuối dự đoán top-5 ứng viên cho **mọi entry của mọi bài** Train/Valid/Test, ghi `predictions.parquet` theo schema ở mục 9 và bản `predictions.json` cùng nội dung.
+
+| Tập | Bài | Dòng (entry) | Entry có đáp án | Đáp án ở hạng 1 | Đáp án trong top-5 |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| Train | 3.015 | 161.970 | 67.510 | 67.280 (99,66%) | 67.346 (99,76%) |
+| Valid | 10 | 461 | 290 | 290 (100%) | 290 (100%) |
+| Test | 10 | 437 | 236 | 236 (100%) | 236 (100%) |
+| **Tổng** | **3.035** | **162.868** | 68.036 | | |
+
+**Hình 6.9. Phân bố số ứng viên trên mỗi dòng của predictions**
+
+```mermaid
+%%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#1E4E8C"}}}}%%
+xychart-beta
+    title "Hình 6.9 · Số ứng viên của mỗi dòng predictions"
+    x-axis ["1", "2", "3", "4", "5"]
+    y-axis "Số dòng" 0 --> 160000
+    bar [4752, 3459, 2783, 2944, 148930]
+```
+
+**Nhận xét**
+
+* **Mỗi entry có đúng một dòng**, kể cả entry chưa có nhãn; pipeline kiểm tra đủ dòng trước khi ghi file. Trung bình 53,7 entry mỗi bài (trung vị 45, nhiều nhất 1.049).
+* 91,4% dòng có đủ 5 ứng viên (Hình 6.9). 13.938 dòng (8,6%, đều thuộc Train) có ít hơn 5 vì pool reference arXiv của bài nhỏ hơn 5; các cột còn lại khi đó là null.
+* Trên Valid và Test không có entry nào xếp đáp án ngoài hạng 1, nên `errors.csv` rỗng.
+* Trên Train, 230 entry (0,34%) có đáp án không ở hạng 1 và 164 entry (0,24%) nằm ngoài top-5. Đây là các entry nên xem lại khi rà soát nhãn tự động. Con số của Train chỉ để kiểm tra tính nhất quán: mô hình đã học trên chính các bài này, nên 99,66% không phải chỉ số đánh giá.
 
 ---
 ## 7. Đặc trưng (Features)
