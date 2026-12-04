@@ -11,20 +11,20 @@
 3. [Tài nguyên & Liên kết nộp bài (Project Artifacts & Links)](#3-tài-nguyên--liên-kết-nộp-bài-project-artifacts--links)
 4. [Cấu trúc thư mục mã nguồn (Repository Structure)](#4-cấu-trúc-thư-mục-mã-nguồn-repository-structure)
 5. [Ý tưởng & Phương pháp tiếp cận từng Milestone (Methodology & Ideas per Milestone)](#5-ý-tưởng--phương-pháp-tiếp-cận-từng-milestone-methodology--ideas-per-milestone)
-   - [5.1. Milestone 1 — Data Crawling](#51-milestone-1--data-crawling)
-   - [5.2. Milestone 2 — Hierarchical Parsing & Standardization](#52-milestone-2--hierarchical-parsing--standardization)
-   - [5.3. Milestone 3 — Reference Matching Pipeline](#53-milestone-3--reference-matching-pipeline)
+   - [5.1. Milestone 1 — Data Crawling](#5.1-milestone-1--data-crawling)
+   - [5.2. Milestone 2 — Hierarchical Parsing & Standardization](#5.2-milestone-2--hierarchical-parsing--standardization)
+   - [5.3. Milestone 3 — Reference Matching Pipeline](#5.3-milestone-3--reference-matching-pipeline)
 6. [Đặc tả nhãn & đặc trưng (Label & Feature Specification)](#6-đặc-tả-nhãn--đặc-trưng-label--feature-specification)
-   - [6.1. Định dạng nhãn](#61-định-dạng-nhãn)
-   - [6.2. Danh mục đặc trưng và cơ sở lựa chọn](#62-danh-mục-đặc-trưng-và-cơ-sở-lựa-chọn)
+   - [6.1. Định dạng nhãn](#6.1-định-dạng-nhãn)
+   - [6.2. Danh mục đặc trưng và cơ sở lựa chọn](#6.2-danh-mục-đặc-trưng-và-cơ-sở-lựa-chọn)
 7. [Kết quả thu được (Outcomes)](#7-kết-quả-thu-được-outcomes)
 8. [Đặc tả dữ liệu đầu ra (Output Data Schema)](#8-đặc-tả-dữ-liệu-đầu-ra-output-data-schema)
 9. [Hướng dẫn cài đặt & Thực thi (Installation & Usage)](#9-hướng-dẫn-cài-đặt--thực-thi-installation--usage)
-   - [9.1. Cài đặt môi trường](#91-cài-đặt-môi-trường)
-   - [9.2. Biến môi trường](#92-biến-môi-trường)
-   - [9.3. Tệp cấu hình](#93-tệp-cấu-hình)
-   - [9.4. Hướng dẫn chạy từng giai đoạn](#94-hướng-dẫn-chạy-từng-giai-đoạn)
-   - [9.5. Kiểm thử](#95-kiểm-thử)
+   - [9.1. Cài đặt môi trường](#9.1-cài-đặt-môi-trường)
+   - [9.2. Biến môi trường](#9.2-biến-môi-trường)
+   - [9.3. Tệp cấu hình](#9.3-tệp-cấu-hình)
+   - [9.4. Hướng dẫn chạy từng giai đoạn](#9.4-hướng-dẫn-chạy-từng-giai-đoạn)
+   - [9.5. Kiểm thử](#9.5-kiểm-thử)
 10. [Tài liệu tham khảo & Quy định trích dẫn (References & Citations)](#10-tài-liệu-tham-khảo--quy-định-trích-dẫn-references--citations)
 
 ---
@@ -57,11 +57,11 @@
 
 | STT | MSSV | Họ và Tên | GitHub Handle | Vai trò chính |
 | :---: | :--- | :--- | :--- | :--- |
-| 1 | `[MSSV]` | Trần Tuấn Kiệt | `[@username]` | Phụ trách M3: đặc tả ML, mô hình xếp hạng, đánh giá MRR@5 |
-| 2 | `[MSSV]` | Tôn Thất Kiên | `[@username]` | Discovery & Crawling M1, LaTeX Cleanup, báo cáo M1 |
-| 3 | `[MSSV]` | Phạm Gia Bảo | `[@username]` | Schema dữ liệu, Semantic Scholar API & Profiler, Feature Engineering, xuất dữ liệu Hugging Face |
-| 4 | `[MSSV]` | Trần Ngô Uyên Nhi | `[@username]` | Hierarchical Parser M2, benchmark M2, báo cáo M2 |
-| 5 | `[MSSV]` | Đinh Công Khang | `[@username]` | BibTeX & Deduplication M2, Pipeline Runner, chạy parse toàn bộ dữ liệu |
+| 1 | `24120078` | Tôn Thất Kiên | `@tonthatkien` | Discovery & Crawling M1, LaTeX Cleanup, báo cáo M1 |
+| 2 | `24120170` | Phạm Gia Bảo | `@BB1311` | Schema dữ liệu, Semantic Scholar API & Profiler, Feature Engineering, xuất dữ liệu Hugging Face |
+| 3 | `24120210` | Trần Ngô Uyên Nhi | `@uynnhi0317` | Hierarchical Parser M2, benchmark M2, báo cáo M2 |
+| 4 | `24120332` | Đinh Công Khang | `@brumous1222` | BibTeX & Deduplication M2, Pipeline Runner, chạy parse toàn bộ dữ liệu |
+| 5 | `24120359` | Trần Tuấn Kiệt | `@tkiet06-us` | Phụ trách M3: đặc tả ML, mô hình xếp hạng, đánh giá MRR@5 |
 
 ### Bảng phân công chi tiết qua các Milestone
 
@@ -80,8 +80,8 @@
 | **Milestone 3** | Gán nhãn tự động, chia tập Train/Valid/Test | Trần Tuấn Kiệt | 100% |
 | **Milestone 3** | Làm sạch dữ liệu & trích xuất đặc trưng | Phạm Gia Bảo, Trần Tuấn Kiệt | 100% |
 | **Milestone 3** | Huấn luyện mô hình, chọn mô hình, xuất bảng `predictions` | Trần Tuấn Kiệt | 100% |
-| **Tổng kết** | Đóng gói 6 bảng Parquet lên Hugging Face | Phạm Gia Bảo | `[...]` |
-| **Tổng kết** | Thiết kế Poster A2 | Tôn Thất Kiên, Trần Tuấn Kiệt | `[...]` |
+| **Tổng kết** | Đóng gói 6 bảng Parquet lên Hugging Face | Phạm Gia Bảo | 100% |
+| **Tổng kết** | Thiết kế Poster A2 | Đinh Công Khang, Trần Ngô Uyên Nhi | 100% |
 
 Mỗi hạng mục có một người phụ trách và một người review chéo; mọi thay đổi được đưa vào nhánh `main` qua Pull Request đã được duyệt và vượt qua kiểm thử tự động (GitHub Actions).
 
@@ -92,9 +92,9 @@ Mỗi hạng mục có một người phụ trách và một người review ch�
 | Thành phần nộp bài | Mô tả | Liên kết / Đường dẫn |
 | :--- | :--- | :--- |
 | **Kho mã nguồn** | Mã nguồn toàn bộ pipeline M1–M3, commit cộng dồn qua các milestone | <https://github.com/tkiet06-us/Intro2DS---ArXiv-Project> |
-| **Báo cáo Jupyter Book** | Trang báo cáo tĩnh host trên GitHub Pages (Chương 1 & Chương 2, hình/bảng sinh tự động khi build) | `[https://<username>.github.io/<repo-report>/]` |
-| **Kho mã nguồn Báo cáo** | Repository chứa mã nguồn Jupyter Book (`.md`, `.ipynb`, `_config.yml`, `_toc.yml`) | `[https://github.com/<username>/<repo-report>]` |
-| **Hugging Face Dataset** | Tập dữ liệu định dạng sharded Parquet gồm 6 bảng (`papers`, `references`, `elements`, `hierarchy`, `bibtex`, `predictions`) | `[https://huggingface.co/datasets/<username>/<dataset-name>]` |
+| **Báo cáo Jupyter Book** | Trang báo cáo tĩnh host trên GitHub Pages (Chương 1 & Chương 2, hình/bảng sinh tự động khi build) | <https://uynnhi0317.github.io/ArXiv-Project-Book/intro.html> |
+| **Kho mã nguồn Báo cáo** | Repository chứa mã nguồn Jupyter Book (`.md`, `.ipynb`, `_config.yml`, `_toc.yml`) | <https://github.com/uynnhi0317/ArXiv-Project-Book> |
+| **Hugging Face Dataset** | Tập dữ liệu định dạng sharded Parquet gồm 6 bảng (`papers`, `references`, `elements`, `hierarchy`, `bibtex`, `predictions`) | <https://huggingface.co/datasets/bb1311/intro2ds-arxiv-dataset> (Bảo)<br><https://huggingface.co/datasets/24120332-DinhCongKhang/intro2ds-arxiv-5k> (Khang)<br><https://huggingface.co/datasets/uyennhi317/intro2ds-arxiv> (Nhi)<br><https://huggingface.co/datasets/KuteKat/intro2ds-arxiv-5k-kiet> (Kiệt)<br><https://huggingface.co/datasets/ttkien-hcmus/intro2ds-arxiv-5k> (Kiên) |
 | **Poster Tổng kết (A2)** | File thiết kế 1 trang khổ dọc A2 (`.pptx`) phục vụ buổi Poster Session | `[Đường dẫn file]` |
 
 ---
@@ -119,14 +119,16 @@ Mỗi hạng mục có một người phụ trách và một người review ch�
 │   │   ├── crawl/                  # Vòng lặp crawl từng bài, từng phiên bản, checkpoint/resume
 │   │   ├── s2/                     # Semantic Scholar API: lấy và lưu references
 │   │   ├── pipeline/               # Tổng hợp thống kê M1
-│   │   └── profiler.py             # Đo thời gian, RAM đỉnh/trung bình, dung lượng đĩa
+│   │   ├── profiler.py             # Đo thời gian, RAM đỉnh/trung bình, dung lượng đĩa
+│   │   └── run_m1.py               # Runner M1: discovery + crawl arXiv + S2 song song
 │   ├── m2_parsing/
 │   │   ├── tex/                    # Multi-file Resolver, LaTeX Cleanup & Math Normalization
 │   │   ├── tree/                   # Dựng cây phân cấp, tách câu, xử lý macro
 │   │   ├── bibtex/                 # \bibitem và .bib -> BibTeX chuẩn hóa
 │   │   ├── dedup/                  # Khử trùng lặp BibTeX (Field Union) và full-text giữa phiên bản
 │   │   ├── pipeline/               # Điều phối song song, timeout từng bài, checkpoint, thống kê
-│   │   └── notebooks/benchmark.ipynb
+│   │   ├── notebooks/benchmark.ipynb
+│   │   └── run_m2.py               # Runner M2 độc lập
 │   └── m3_matching/
 │       ├── data/                   # Đọc bibtex, references, cây M2, file nhãn
 │       ├── preprocessing/          # Làm sạch tiêu đề, tác giả, năm, arXiv ID, câu trích dẫn
@@ -136,8 +138,58 @@ Mỗi hạng mục có một người phụ trách và một người review ch�
 │       ├── evaluation/             # MRR@5, hit@k, xuất bảng predictions
 │       ├── pipeline/               # run_m3.py: chạy trọn M3 bằng một lệnh
 │       ├── export/                 # Xuất 6 bảng Parquet và tải lên Hugging Face
-│       └── notebooks/              # pipeline_matching.ipynb, feature_analysis.ipynb
+│       ├── notebooks/              # pipeline_matching.ipynb, feature_analysis.ipynb
+│       └── paths.py                # Chứa địa chỉ đường dẫn
 ├── tests/                          # Unit test M1/M2/M3, script sinh dữ liệu giả, mock_data/
+│   ├── __init__.py
+│   ├── make_mock.py                # Sinh mock data (dạng làm việc + Parquet)         
+│   ├── fetch_real_samples.py       # Tải 2-3 bài thật mẫu từ arXiv (KHÔNG commit bài tải về)
+│   ├── test_main.py                # Test Pipeline Runner src/main.py (--stage m1/m2/all)
+│   │
+│   ├── mock_data/                  # Mock nhỏ sinh bởi make_mock.py (ĐƯỢC commit)
+│   │   ├── mock_paper.json
+│   │   ├── 2310-12345/             # Bài mẫu nhiều version: v1/, v2/, metadata.json,
+│   │   ├── 2401-00001/             #   references.json, hierarchy.json, refs.bib
+│   │   ├── 2402-99999/             # Bài chỉ có metadata + references (không có nguồn)
+│   │   ├── hep-th_9901001/         # Bài cũ (định dạng ID archive/YYMMNNN)
+│   │   └── parquet/                # Mock Parquet: parquet/<bảng>/part-000.parquet
+│   │                               #   (papers, paper_references, elements, element_parents,
+│   │                               #    bibtex_entries, predictions, sources)
+│   │
+│   ├── common/                     # Test cho src/common và schema
+│   │   ├── test_ids.py             # Kiểm tra arXiv ID, đổi ID <-> tên folder
+│   │   ├── test_schemas.py         # Pydantic schema + schema Parquet
+│   │   ├── test_utils_io.py        # Checkpoint, đọc/ghi JSON
+│   │   └── test_make_mock.py       # Script sinh mock chạy đúng
+│   │
+│   ├── m1_crawling/                # Test cho M1
+│   │   ├── helpers.py              # Hàm dùng chung (giả lập response, dựng gói nguồn mẫu)
+│   │   ├── test_crawler.py         # Tải theo version, checkpoint/resume, record rỗng
+│   │   ├── test_m1_optimization.py # Tải spool + giải nén nền, Range, bỏ body PDF
+│   │   ├── test_s2_api.py          # Semantic Scholar: batch, fallback, 429/retry
+│   │   ├── test_profiler.py        # Đo RAM đỉnh/TB, đĩa, thời gian
+│   │   └── test_run_m1.py          # Runner run_m1.py
+│   │
+│   ├── m2_parsing/                 # Test cho M2
+│   │   ├── test_latex_parser.py    # Multi-file Resolver (\input, \include, file gốc)
+│   │   ├── test_latex_cleanup.py   # Dọn LaTeX, chuẩn hóa toán
+│   │   ├── test_tree_builder.py    # Dựng cây phân cấp, tách câu
+│   │   ├── test_bibtex_extractor.py# \bibitem / .bib / .bbl -> BibTeX
+│   │   ├── test_dedup.py           # Dedup BibTeX (Field Union, đổi \cite) + full-text
+│   │   └── test_run_m2.py          # Runner run_m2.py, checkpoint, worker
+│   │
+│   └── m3_matching/                # Test cho M3 
+│       ├── conftest.py             # Fixture dùng chung
+│       ├── synth.py                # Sinh dữ liệu giả cho test
+│       ├── test_raw_loader.py      # Đọc dữ liệu thô đầu vào
+│       ├── test_preprocessing.py   # Làm sạch văn bản, chuẩn bị bài song song
+│       ├── test_features.py        # Đặc trưng (Levenshtein, Jaccard, TF-IDF, ...)
+│       ├── test_auto_label.py      # Gán nhãn tự động
+│       ├── test_split.py           # Chia Train / Valid / Test
+│       ├── test_matching_model.py  # Mô hình xếp hạng
+│       ├── test_train_eval.py      # Huấn luyện + đánh giá
+│       ├── test_evaluate.py        # Tính MRR
+│       └── test_run_m3.py          # Runner M3
 ├── .github/workflows/              # CI: ruff + pytest
 ├── .env.example                    # Mẫu biến môi trường
 ├── pytest.ini
@@ -236,7 +288,7 @@ Mỗi entry và mỗi ứng viên được làm sạch độc lập trước khi
 
 #### 5.3.5. Kỹ thuật trích xuất đặc trưng (Feature Engineering)
 
-11 đặc trưng được tính cho mỗi cặp (entry, ứng viên), chia thành 5 nhóm. Định nghĩa đầy đủ và lý do lựa chọn nằm ở [mục 6.2](#62-danh-mục-đặc-trưng-và-cơ-sở-lựa-chọn).
+11 đặc trưng được tính cho mỗi cặp (entry, ứng viên), chia thành 5 nhóm. Định nghĩa đầy đủ và lý do lựa chọn nằm ở [mục 6.2](#6.2-danh-mục-đặc-trưng-và-cơ-sở-lựa-chọn).
 
 * **Đặc trưng định danh:** arXiv ID ghi sẵn trong entry có trùng ID ứng viên hay không.
 * **Đặc trưng tương đồng từ vựng trên tiêu đề:** Levenshtein chuẩn hóa, Jaccard trigram ký tự, mức chứa chuỗi con (partial ratio), cosine TF-IDF. Bốn thước đo bổ sung cho nhau trước các trường hợp tiêu đề bị rút gọn, thêm phụ đề, sai chính tả hoặc còn mã LaTeX.
