@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 import synth as S  # noqa: E402
 
 from src.m3_matching import evaluation as E  # noqa: E402
-from src.m3_matching.modeling import features as F  # noqa: E402
+from src.m3_matching import features as F  # noqa: E402
+from src.m3_matching import preprocessing as P  # noqa: E402
 from src.m3_matching.pipeline import train as T  # noqa: E402
 
 MEMBERS = 2
@@ -460,25 +461,7 @@ def test_check_labels_requires_one_pair_per_member(fn, fragment):
     assert any(fragment in e for e in errors), errors
 
 
-# =============================================================== train: LOPO + chọn chính sách
-def test_lopo_never_trains_on_held_out_paper(papers, monkeypatch):
-    train = [p for p in papers if p.partition == "train"]
-    calls = []
-    real = T.fit_policy
-
-    def spy(spec, ps, pol):
-        calls.append(frozenset(p.arxiv_id for p in ps))
-        return real(spec, ps, pol)
-
-    monkeypatch.setattr(T, "fit_policy", spy)
-    spec = T.make_specs(0, 20, ["logreg"])["logreg"]
-    v = T.lopo_manual(spec, T.TrainPolicy("A"), train)
-    manual = [p.arxiv_id for p in train if p.source == "manual"]
-    assert len(calls) == len(manual) and not math.isnan(v)
-    for held, ids in zip(manual, calls):
-        assert held not in ids and len(ids) == len(train) - 1
-
-
+# =============================================================== train: chọn chính sách
 def _ev(rr, groups):
     from src.m3_matching.modeling.selection import Evidence
     return Evidence(np.asarray(rr, float), np.asarray(groups, dtype=object), np.asarray(["valid"] * len(rr), dtype=object))
@@ -550,7 +533,7 @@ def test_eval_set_strata_follow_arxiv_id_in_entry(papers):
     by_key = {(p.arxiv_id, e.citation_key): e for p in test for e in p.entries}
     keys = [(q[0], q[1]) for q in es.batch.query_ids]
     for k, st in zip(keys, es.strata):
-        assert (st == "id") == bool(F.extract_arxiv_ids(by_key[k].url))
+        assert (st == "id") == bool(P.extract_arxiv_ids(by_key[k].url))
     assert "no_id" in es.strata
 
 
@@ -726,3 +709,43 @@ def test_model_order_covers_every_trainable_model():
     from src.m3_matching.modeling.selection import MODEL_ORDER
     specs = T.make_specs(0, 20)
     assert set(MODEL_ORDER) == {n for n, s in specs.items() if s.trainable}
+
+
+def test_validate_predictions_reports_entries_without_a_row():
+    rows = [_row("2310.12345", "test", "vaswani2017", "1706.03762", "1706.03762", "1810.04805", "1409.0473",
+                 "1512.03385", "1412.6980")]
+    expected = {"2310.12345": ["vaswani2017", "supp"]}
+
+    errors = E.validate_predictions(E.predictions_table(rows), POOLS, expected_keys=expected)
+
+    assert any("thiếu dòng" in e and "supp" in e for e in errors)
+
+
+def test_predictions_cover_empty_entries_and_papers_without_pool(tmp_path):
+    import pandas as pd
+
+    bib = pd.DataFrame([
+        {"arxiv_id": "2410.00001", "citation_key": "vaswani2017", "entry_type": "article",
+         "title": "Attention is all you need", "authors": ["Vaswani, Ashish"], "year": 2017},
+        {"arxiv_id": "2410.00001", "citation_key": "supp", "entry_type": "misc"},                       # rỗng
+        {"arxiv_id": "2410.00002", "citation_key": "lonely", "entry_type": "misc", "title": "No pool"},  # không pool
+    ])
+    ref = pd.DataFrame([
+        {"arxiv_id": "2410.00001", "ref_arxiv_id": rid, "ref_title": t, "ref_authors": [], "ref_submission_date": None}
+        for rid, t in [("1706.03762", "Attention is all you need"), ("1810.04805", "BERT"), ("1409.0473", "NMT")]
+    ])
+    split = {"2410.00001": {"partition": "test", "label_source": "manual"},
+             "2410.00002": {"partition": "train", "label_source": "auto"}}
+    papers = T.load_papers(bib, ref, split, {})
+    T.build_tensors(papers)
+    spec = T.make_specs(0, 10)["baseline"]
+
+    from src.m3_matching.pipeline.stages import export_predictions
+    df = export_predictions(spec.factory(), spec, papers, tmp_path / "p.parquet")
+
+    keys = set(zip(df["arxiv_id"], df["citation_key"]))
+    assert keys == {("2410.00001", "vaswani2017"), ("2410.00001", "supp"), ("2410.00002", "lonely")}
+    supp = df[df["citation_key"] == "supp"].iloc[0]
+    assert pd.isna(supp["groundtruth_arxiv_id"]) and not pd.isna(supp["cand_1"])
+    lonely = df[df["citation_key"] == "lonely"].iloc[0]
+    assert all(pd.isna(lonely[f"cand_{k}"]) for k in range(1, 6))

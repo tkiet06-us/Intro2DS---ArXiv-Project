@@ -9,11 +9,11 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from src.m3_matching import features as feat
 from src.m3_matching.data.labels import AUTO, MANUAL, MATCHED
 from src.m3_matching.data.papers import Paper
 from src.m3_matching.evaluation import K
 from src.m3_matching.labeling.label_checks import check_labels
-from src.m3_matching.modeling import features as feat
 from src.m3_matching.modeling.batches import auto_row_weight, build_train_batch
 from src.m3_matching.modeling.matching_model import MatchingModel
 from src.m3_matching.modeling.models import ModelSpec

@@ -33,7 +33,7 @@ from src.m3_matching.modeling.selection import (  # noqa: F401
     primary_group,
     run_selection,
 )
-from src.m3_matching.paths import DEFAULT_PAPERS_DIR, DEFAULT_PREDICTIONS_PATH
+from src.m3_matching.paths import DEFAULT_LABELS_DIR, DEFAULT_PREDICTIONS_PATH, DEFAULT_PROCESSED_DIR, DEFAULT_RAW_DIR
 
 # Tái xuất cho notebook gọi qua ``run_m3`` (``R.step``, ``R.load_tables``, ``R.run_grid``...).
 from src.m3_matching.pipeline.inputs import load_contexts, load_tables  # noqa: F401
@@ -64,6 +64,7 @@ from src.m3_matching.pipeline.stages import (  # noqa: F401
     evaluate_models,
     export_predictions,
     make_run_split,
+    preprocess_papers,
     run_grid,
     selection_table,
 )
@@ -99,22 +100,22 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m src.m3_matching.pipeline.run_m3",
         description="Milestone 3: bảng bibtex + references + file nhãn -> predictions.parquet và thống kê.")
     io = ap.add_argument_group("đầu vào / đầu ra")
-    io.add_argument("--processed-dir", default="data/processed",
-                    help="thư mục chứa bibtex/references (+ papers/elements/hierarchy) dạng Parquet "
-                         "(hoặc bibtex/, references/ dạng shard)")
-    io.add_argument("--raw-dir", default=DEFAULT_PAPERS_DIR.as_posix(),
-                    help="thư mục bài (mặc định: %(default)s): đọc refs.bib + references.json + metadata.json + "
-                         "hierarchy.json khi chưa có Parquet")
-    io.add_argument("--labels", default="data/labels", help="thư mục file nhãn <id>.json")
+    io.add_argument("--raw-dir", default=DEFAULT_RAW_DIR.as_posix(),
+                    help="thư mục bài M1 <yymm-id>/: metadata.json + references.json (mặc định: %(default)s)")
+    io.add_argument("--processed-dir", default=DEFAULT_PROCESSED_DIR.as_posix(),
+                    help="thư mục bài M2 <yymm-id>/: refs.bib + hierarchy.json (mặc định: %(default)s); "
+                         "chứa bảng Parquet bibtex/references (+ papers/elements/hierarchy) thì đọc Parquet")
+    io.add_argument("--labels", default=DEFAULT_LABELS_DIR.as_posix(),
+                    help="thư mục file nhãn <id>.json (mặc định: %(default)s)")
     io.add_argument("--config", default="configs/config.yaml", help="file chứa m3_labeling.members")
     io.add_argument("--assignment", default=None, help="(tùy chọn) assignment.csv, chỉ để kiểm tra bài gán tay")
     io.add_argument("--out-dir", default="outputs/m3", help="nơi ghi predictions, CSV, log")
-    io.add_argument("--predictions", default=None,
-                    help=f"(tùy chọn) đường dẫn ghi thêm predictions.parquet (vd {DEFAULT_PREDICTIONS_PATH.as_posix()})")
+    io.add_argument("--predictions", default=DEFAULT_PREDICTIONS_PATH.as_posix(),
+                    help="nơi ghi thêm bảng predictions.parquet ngoài --out-dir (mặc định: %(default)s)")
     ml = ap.add_argument_group("mô hình")
     ml.add_argument("--models", nargs="+", default=list(MODEL_ORDER),
                     help="trong số: " + " ".join(MODEL_ORDER) + " (baseline luôn chạy; mặc định: tất cả)")
-    ml.add_argument("--auto-share", "--w-auto", dest="auto_share", nargs="+", type=float,
+    ml.add_argument("--auto-share", dest="auto_share", nargs="+", type=float,
                     default=list(DEFAULT_AUTO_SHARE),
                     help="ρ của chính sách B: tổng trọng số auto / tổng trọng số manual (C, D luôn = 1.0)")
     ml.add_argument("--trees", type=int, default=DEFAULT_TREES, help="số cây LightGBM")
@@ -198,7 +199,11 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             log.warning("Loại %d nhãn không dùng được (%d matched), chi tiết trong dropped_labels.csv: %s",
                         len(dropped), n_matched, dropped["reason"].value_counts().to_dict())
 
-    with step("4. Feature engineering: tensor (m, n, 11) cho từng bài"):
+    with step("4. Tiền xử lý văn bản: làm sạch entry và ứng viên"):
+        prep_stats = preprocess_papers(papers, workers=args.workers, every_s=args.log_every)
+        _save(prep_stats, out / "preprocess_stats.csv")
+
+    with step("5. Feature engineering: tensor (m, n, 11) cho từng bài"):
         n_pairs = build_features(papers, workers=args.workers, cache_dir=args.cache_dir, every_s=args.log_every)
         log.info("Tổng %d cặp (entry, ứng viên) trên %d bài", n_pairs, len(papers))
         fstats = feature_stats(papers)
@@ -206,19 +211,19 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         _save(positive_by_source(papers), out / "positive_by_source.csv")
 
     policies = policy_grid(args.auto_share)
-    with step("5. Batch huấn luyện theo chính sách nhãn"):
+    with step("6. Batch huấn luyện theo chính sách nhãn"):
         pstats = policy_stats(papers, policies)
         _save(pstats, out / "policy_stats.csv")
         log.info("\n%s", pstats.to_string(index=False))
 
     specs = make_specs(args.seed, args.trees, args.models)
-    with step("6. Lưới mô hình x chính sách, chấm trên CV Train-manual + Valid"):
+    with step("7. Lưới mô hình x chính sách, chấm trên CV Train-manual + Valid"):
         grid, sel = run_grid(specs, papers, policies, cv_folds=args.cv_folds, n_boot=args.n_boot,
                              seed=args.seed, every_s=args.log_every)
         _save(grid, out / "ablation_valid.csv")
         _save(pd.DataFrame(sel.policy_table), out / "policy_selection.csv")
 
-    with step("7. Chọn chính sách và mô hình (1-SE, bootstrap theo bài; không dùng Test)"):
+    with step("8. Chọn chính sách và mô hình (1-SE, bootstrap theo bài; không dùng Test)"):
         primary = sel.primary
         if primary == AUTO:
             log.warning("Valid không có bài manual: không CV, chọn mô hình theo Valid (chỉ có auto)")
@@ -243,7 +248,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
         _save(selection_table(sel), out / "selection.csv")
         log.info("MÔ HÌNH CUỐI: %s (chính sách %s)", final, models[final][2])
 
-    with step("8. Đánh giá Valid/Test (Test chỉ để báo cáo)"):
+    with step("9. Đánh giá Valid/Test (Test chỉ để báo cáo)"):
         results["final"] = results["model"] == final
         _save(results, out / "results.csv")
         _save(per_pub, out / "per_publication.csv")
@@ -252,7 +257,7 @@ def main(argv: Sequence[str] | None = None) -> dict[str, Any]:
             index=["model", "policy"], columns=["partition", "group"], values="mrr")
         log.info("MRR@%d:\n%s", K, view.round(4).to_string())
 
-    with step("9. Xuất predictions và phân tích lỗi"):
+    with step("10. Xuất predictions và phân tích lỗi"):
         pred = export_predictions(models[final][0], models[final][1], papers, out / "predictions.parquet")
         log.info("  -> predictions.parquet (%d dòng, schema hợp lệ)", len(pred))
         if args.predictions and Path(args.predictions).resolve() != (out / "predictions.parquet").resolve():

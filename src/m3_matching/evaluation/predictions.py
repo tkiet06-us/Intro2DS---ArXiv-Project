@@ -5,7 +5,7 @@ Dựng dòng từ top-k ứng viên, kiểm tra ràng buộc cần ngữ cảnh 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import pyarrow as pa
@@ -83,11 +83,13 @@ def validate_predictions(
     table: pa.Table,
     pools: Mapping[str, Sequence[str]],
     split: Mapping[str, str] | None = None,
+    expected_keys: Mapping[str, Iterable[str]] | None = None,
 ) -> list[str]:
     """Kiểm tra bảng predictions; trả danh sách lỗi (rỗng = đạt).
 
     Ngoài quy tắc từng dòng của ``Prediction``: đáp án và ứng viên nằm trong pool của bài, số ứng
-    viên = min(K, kích thước pool), khóa (arxiv_id, citation_key) không trùng, mỗi bài một tập.
+    viên = min(K, kích thước pool), khóa (arxiv_id, citation_key) không trùng, mỗi bài một tập,
+    và (nếu có ``expected_keys``) mỗi entry của bài có đúng một dòng.
     """
     if table.schema.names != PREDICTIONS_SCHEMA.names:
         return [f"tên cột {table.schema.names} khác {PREDICTIONS_SCHEMA.names}"]
@@ -128,6 +130,10 @@ def validate_predictions(
             errors.append(f"bài {aid}: nhiều partition {sorted(map(str, parts))}")
         elif split is not None and aid in split and split[aid] not in parts:
             errors.append(f"bài {aid}: partition {sorted(map(str, parts))} khác split.json '{split[aid]}'")
+    for aid, keys in (expected_keys or {}).items():
+        missing = sorted(k for k in set(keys) if (aid, k) not in seen)
+        if missing:
+            errors.append(f"bài {aid}: thiếu dòng cho {len(missing)} entry {missing[:10]}")
     return errors
 
 
@@ -136,10 +142,11 @@ def write_predictions(
     rows: Sequence[Prediction],
     pools: Mapping[str, Sequence[str]],
     split: Mapping[str, str] | None = None,
+    expected_keys: Mapping[str, Iterable[str]] | None = None,
 ) -> pa.Table:
     """Kiểm tra rồi ghi ``predictions.parquet``; đọc lại để xác nhận schema và nullability."""
     table = predictions_table(rows)
-    errors = validate_predictions(table, pools, split)
+    errors = validate_predictions(table, pools, split, expected_keys)
     if errors:
         shown = "\n  - ".join(errors[:20])
         raise ValueError(f"predictions vi phạm {len(errors)} ràng buộc:\n  - {shown}")
@@ -147,7 +154,7 @@ def write_predictions(
     path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(table, path)
     back = pq.read_table(path)
-    errors = validate_predictions(back, pools, split)
+    errors = validate_predictions(back, pools, split, expected_keys)
     if errors:
         raise ValueError("file đọc lại không khớp schema: " + "; ".join(errors[:5]))
     return table

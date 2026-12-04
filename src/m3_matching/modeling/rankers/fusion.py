@@ -7,7 +7,7 @@ from collections.abc import Sequence
 import numpy as np
 from numpy.typing import NDArray
 
-from src.m3_matching.modeling.features import fill_missing_features
+from src.m3_matching.features import fill_missing_features
 from src.m3_matching.modeling.matching_model import MatchingModel, RankingBatch
 from src.m3_matching.modeling.rankers.groups import group_spans
 

@@ -20,32 +20,25 @@ from src.m3_matching.data.labels import (  # noqa: F401
     MANUAL,
     MATCHED,
     NO_MATCH,
-    UNRESOLVED,
-    LabelError,
     LabelRecord,
     load_label_files,
     load_labels,
 )
 from src.m3_matching.data.papers import Paper, load_papers, read_table  # noqa: F401
-from src.m3_matching.paths import DEFAULT_PREDICTIONS_PATH
+from src.m3_matching.paths import DEFAULT_LABELS_DIR, DEFAULT_PREDICTIONS_PATH
 from src.m3_matching.evaluation import (  # noqa: F401
     PARTITIONS,
     SOURCES,
     K,
     Prediction,
     compare_with_baseline,
-    evaluate_ranking,
     format_results_table,
-    is_valid_arxiv_id,
     make_prediction,
     mrr_at_k,
-    mrr_report,
     write_predictions,
 )
 from src.m3_matching.labeling.label_checks import (  # noqa: F401
-    AUTO_MIN_FRACTION,
     AUTO_PUBS_PER_MEMBER,
-    MANUAL_ENTRIES_PER_MEMBER,
     MANUAL_PUBS_PER_MEMBER,
     assert_labels_ok,
     check_labels,
@@ -56,7 +49,6 @@ from src.m3_matching.labeling.label_checks import (  # noqa: F401
 from src.m3_matching.modeling.batches import (  # noqa: F401
     STRATA,
     EvalCache,
-    EvalSet,
     auto_row_weight,
     build_eval_set,
     build_tensors,
@@ -69,14 +61,11 @@ from src.m3_matching.modeling.matching_model import MatchingModel
 from src.m3_matching.modeling.models import (  # noqa: F401
     DEFAULT_TREES,
     NAIVE_NAME,
-    LGBMRankerModel,
     ModelSpec,
     make_specs,
 )
 from src.m3_matching.modeling.policies import (  # noqa: F401
     DEFAULT_AUTO_SHARE,
-    DEFAULT_W_AUTO,
-    RULE_MASK_FEATURES,
     TITLE_FEATURES,
     TrainPolicy,
     policy_grid,
@@ -84,32 +73,13 @@ from src.m3_matching.modeling.policies import (  # noqa: F401
 from src.m3_matching.modeling.selection import (  # noqa: F401
     DEFAULT_CV_FOLDS,
     DEFAULT_N_BOOT,
-    SelectionResult,
     fit_policy,
     manual_folds,
     one_se_choice,
-    primary_group,
     run_selection,
 )
 
 log = logging.getLogger("m3.train")
-
-
-def lopo_manual(spec: ModelSpec, policy: TrainPolicy, train_papers: Sequence[Paper],
-                k: int = K) -> float:
-    """Leave-one-publication-out trên bài manual của Train (auto giữ nguyên): MRR@k gộp các entry bị giữ lại."""
-    predicted: list[list[str | None]] = []
-    truth: list[str | None] = []
-    for held in [p for p in train_papers if p.source == MANUAL]:
-        es = build_eval_set([held], spec.filled)
-        if es.batch is None:
-            continue
-        model = fit_policy(spec, [p for p in train_papers if p is not held], policy)
-        if model is None:
-            continue
-        predicted += [list(r) for r in model.rank_ids(es.batch, k)]
-        truth += es.truth
-    return mrr_at_k(predicted, truth, k) if truth else float("nan")
 
 
 def predict_rows(model: MatchingModel, filled: bool, papers: Sequence[Paper],
@@ -161,15 +131,12 @@ def run_pipeline(
     out_dir: str | Path | None = None,
     reports_dir: str | Path | None = None,
     predictions_path: str | Path | None = None,
-    w_auto: Sequence[float] | None = None,
 ) -> dict[str, Any]:
     """Lưới -> chọn (CV + Valid, 1-SE) -> đo Valid/Test -> xuất predictions.
 
     Mô hình cuối phải thắng Naive baseline trên tập chọn, nếu không thì dùng baseline (hoặc lỗi khi
-    ``require_beat``). Test chỉ đo sau khi mọi lựa chọn đã chốt. ``w_auto`` là tên cũ của ``auto_share``.
+    ``require_beat``). Test chỉ đo sau khi mọi lựa chọn đã chốt.
     """
-    if w_auto is not None:
-        auto_share = w_auto
     specs = make_specs(seed, n_estimators, models)
     policies = policy_grid(auto_share)
     sel = run_selection(specs, papers, policies, cv_folds=cv_folds, n_boot=n_boot, seed=seed, k=k)
@@ -270,7 +237,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--bibtex", required=True, help="bảng bibtex (.parquet/.csv/.jsonl)")
     ap.add_argument("--references", required=True, help="bảng references (.parquet/.csv/.jsonl)")
-    ap.add_argument("--labels", default="data/labels", help="thư mục chứa split.json và <id>.json")
+    ap.add_argument("--labels", default=DEFAULT_LABELS_DIR.as_posix(), help="thư mục chứa split.json và <id>.json")
     ap.add_argument("--out-dir", default="models", help="nơi lưu mô hình (*.pkl, không commit)")
     ap.add_argument("--reports-dir", default="reports")
     ap.add_argument("--predictions", default=DEFAULT_PREDICTIONS_PATH.as_posix())
@@ -279,7 +246,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--members", type=int, default=5, help="số thành viên (Valid/Test: mỗi tập "
                     "có đúng ngần ấy bài manual và auto)")
     ap.add_argument("--models", nargs="*", default=None, help="logreg cond_logit pairwise_lr rf lgbm lgbm_rank fusion")
-    ap.add_argument("--auto-share", "--w-auto", dest="auto_share", nargs="*", type=float,
+    ap.add_argument("--auto-share", dest="auto_share", nargs="*", type=float,
                     default=list(DEFAULT_AUTO_SHARE),
                     help="ρ của chính sách B: tổng trọng số auto / tổng trọng số manual (C, D luôn = 1)")
     ap.add_argument("--cv-folds", type=int, default=DEFAULT_CV_FOLDS,

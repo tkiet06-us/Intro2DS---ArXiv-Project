@@ -5,22 +5,24 @@ import math
 import numpy as np
 import pytest
 
-from src.m3_matching.modeling.features import (
+from src.m3_matching.features import (
     FEATURE_NAMES,
     MISSING_FILL_VALUES,
-    _normalize_arxiv_id,
-    author_key,
     build_feature_matrix,
     build_features,
-    char_ngrams,
     columns_to_mask,
-    extract_arxiv_ids,
     fill_missing_features,
     jaccard,
-    parse_year,
-    preprocess,
     tfidf_cosine_matrix,
     title_levenshtein,
+)
+from src.m3_matching.preprocessing import (
+    _normalize_arxiv_id,
+    author_key,
+    char_ngrams,
+    extract_arxiv_ids,
+    parse_year,
+    preprocess,
 )
 from src.schemas import Bibtex, Reference
 
@@ -272,7 +274,7 @@ def test_arxiv_id_in_url_with_version_suffix():
 
 def test_candidate_id_normalized_via_model_construct_bypass():
     # Defense-in-depth: nếu ai đó dùng model_construct (bypass Pydantic) hoặc load
-    # parquet thuần, ref_arxiv_id có thể chứa version/prefix. _prepare_candidate phải
+    # parquet thuần, ref_arxiv_id có thể chứa version/prefix. prepare_candidate phải
     # normalize để vẫn match entry (canonical).
     entry = make_entry(journal="arXiv preprint arXiv:1706.03762")
     candidate = Reference.model_construct(

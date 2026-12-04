@@ -11,11 +11,12 @@ sys.path.insert(0, str(Path(__file__).parent))
 import synth as S  # noqa: E402
 
 from src.m3_matching import evaluation as E  # noqa: E402
-from src.m3_matching.modeling import features as F  # noqa: E402
+from src.m3_matching import features as F  # noqa: E402
 from src.m3_matching.labeling import split as SP  # noqa: E402
 from src.m3_matching.pipeline import run_m3 as R  # noqa: E402
 
 OUTPUTS = ["config.json", "data_stats.csv", "split.json", "split_summary.csv", "label_issues.csv", "dropped_labels.csv",
+           "preprocess_stats.csv",
            "feature_stats.csv", "positive_by_source.csv", "policy_stats.csv", "ablation_valid.csv",
            "policy_selection.csv", "selection.csv", "results.csv",
            "per_publication.csv", "feature_importance.csv", "predictions.parquet", "errors.csv",
@@ -50,7 +51,8 @@ def _dataset(tmp_path, n_manual=5, n_auto=5, members=("an", "binh"), seed=0):
 def _run(tmp_path, cfg, labels, proc, *extra):
     out = tmp_path / "out"
     metrics = R.main(["--processed-dir", str(proc), "--labels", str(labels), "--config", str(cfg),
-                      "--out-dir", str(out), "--models", "logreg", "lgbm", "--trees", "40",
+                      "--out-dir", str(out), "--predictions", str(out / "predictions.parquet"),
+                      "--models", "logreg", "lgbm", "--trees", "40",
                       "--auto-share", "0.3", "--n-boot", "200", "--log-every", "0", *extra])
     return out, metrics
 

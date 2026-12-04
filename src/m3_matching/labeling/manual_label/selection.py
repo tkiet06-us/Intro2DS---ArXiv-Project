@@ -26,9 +26,9 @@ def _read_title(paper_dir: Path) -> str:
         return ""
 
 
-def _load(root: Path, arxiv_id: str) -> PaperRecord:
-    """Đọc một bài; ``refs.bib`` nằm ngay trong thư mục bài nên processed_root = root."""
-    return load_paper(root / to_folder_name(arxiv_id), processed_root=root)
+def _load(root: Path, arxiv_id: str, processed_root: Path) -> PaperRecord:
+    """Đọc một bài: ``references.json`` trong ``root`` (M1), ``refs.bib`` trong ``processed_root`` (M2)."""
+    return load_paper(root / to_folder_name(arxiv_id), processed_root=processed_root)
 
 
 def _eligible(paper: PaperRecord, *, min_entries: int, max_entries: int,
@@ -40,7 +40,7 @@ def _eligible(paper: PaperRecord, *, min_entries: int, max_entries: int,
 
 
 def _pick_eligible(
-    dirs: Sequence[Path], root: Path, need: int, *, min_entries: int, max_entries: int,
+    dirs: Sequence[Path], processed_root: Path, need: int, *, min_entries: int, max_entries: int,
     min_candidates: int, scan: int | None,
 ) -> tuple[list[tuple[PaperRecord, str]], int]:
     """Duyệt ``dirs`` theo thứ tự (đã xáo), lấy ``need`` bài đủ điều kiện đầu tiên."""
@@ -55,9 +55,9 @@ def _pick_eligible(
             n_cand = len(json.loads((d / "references.json").read_text(encoding="utf-8")) or {})
         except (OSError, json.JSONDecodeError):
             continue
-        if n_cand < min_candidates or not (d / "refs.bib").is_file():
+        if n_cand < min_candidates or not (processed_root / d.name / "refs.bib").is_file():
             continue
-        paper = load_paper(d, processed_root=root)
+        paper = load_paper(d, processed_root=processed_root)
         if not _eligible(paper, min_entries=min_entries, max_entries=max_entries,
                          min_candidates=min_candidates):
             continue
@@ -68,13 +68,14 @@ def _pick_eligible(
 
 
 def select_papers(
-    root: Path, members: Sequence[str], *, per_member: int, cross: bool,
+    root: Path, members: Sequence[str], *, processed_root: Path, per_member: int, cross: bool,
     min_entries: int, max_entries: int, min_candidates: int, scan: int | None, seed: int,
     ranges: dict[str, IdRange] | None = None, keep: dict[str, list[str]] | None = None,
     exclude: set[str] | None = None,
 ) -> list[dict]:
     """Chọn ngẫu nhiên bài đủ điều kiện và chia cho từng thành viên (``per_member`` bài mỗi người).
 
+    ``root``: thư mục bài M1; ``processed_root``: thư mục bài M2 (``refs.bib``).
     Điều kiện: có ``refs.bib``, số entry trong [min_entries, max_entries], pool >= ``min_candidates``.
     ``ranges``: chỉ lấy trong dải ID của mỗi người; ``cross``: thêm 1 bài chéo (bài đầu của người kế);
     ``keep``: bài đã giao trước đó còn đạt điều kiện thì được giữ.
@@ -99,17 +100,17 @@ def select_papers(
         kept: list[tuple[PaperRecord, str]] = []
         for aid in keep.get(m, []):
             d = root / to_folder_name(aid)
-            if aid in taken or len(kept) == k or not (d / "refs.bib").is_file():
+            if aid in taken or len(kept) == k or not (processed_root / d.name / "refs.bib").is_file():
                 continue
             if ranges and not in_range(aid, ranges[m]):
                 continue
-            paper = load_paper(d, processed_root=root)
+            paper = load_paper(d, processed_root=processed_root)
             if _eligible(paper, **crit):
                 kept.append((paper, _read_title(d)))
                 taken.add(aid)
         pool = [d for d in dirs if from_folder_name(d.name) not in taken
                 and (not ranges or in_range(from_folder_name(d.name), ranges[m]))]
-        new, n_checked = _pick_eligible(pool, root, k - len(kept), scan=scan, **crit)
+        new, n_checked = _pick_eligible(pool, processed_root, k - len(kept), scan=scan, **crit)
         taken.update(p.arxiv_id for p, _ in new)
         logger.info("%-8s giữ %d bài cũ, chọn mới %d (đã mở %d/%d bài trong dải)",
                     m, len(kept), len(new), n_checked, len(pool))

@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from src.m3_matching.modeling.features import PRIMARY_TITLE_FEATURE
+from src.m3_matching.features import PRIMARY_TITLE_FEATURE
 from src.m3_matching.modeling.matching_model import (
     FeatureRankBaseline,
     MatchingModel,

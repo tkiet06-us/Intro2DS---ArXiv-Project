@@ -1,4 +1,4 @@
-"""Độ đo tương đồng chuỗi: n-gram, Jaccard, Levenshtein, cosine TF-IDF."""
+"""Độ đo tương đồng chuỗi: Jaccard, Levenshtein, cosine TF-IDF."""
 
 from __future__ import annotations
 
@@ -6,16 +6,7 @@ import numpy as np
 from rapidfuzz.distance import Levenshtein
 from sklearn.feature_extraction.text import TfidfVectorizer
 
-from src.m3_matching.modeling.features.schema import NAN
-
-
-def char_ngrams(text: str, n: int = 3) -> set[str]:
-    """Tập n-gram ký tự liên tiếp, ví dụ char_ngrams("night", 2) = {"ni","ig","gh","ht"}."""
-    if not text:
-        return set()
-    if len(text) < n:
-        return {text}
-    return {text[i : i + n] for i in range(len(text) - n + 1)}
+from src.m3_matching.features.schema import NAN
 
 
 def jaccard(set_a: set, set_b: set) -> float:

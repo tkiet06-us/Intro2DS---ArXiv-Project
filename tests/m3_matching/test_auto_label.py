@@ -7,7 +7,7 @@ import pytest
 
 from src.m3_matching.data import corpus as C
 from src.m3_matching.labeling import auto_label as A
-from src.m3_matching.modeling.features import extract_arxiv_ids
+from src.m3_matching.preprocessing import extract_arxiv_ids
 from src.schemas import Bibtex, Reference
 
 PAPER = "2410.13025"
@@ -255,7 +255,8 @@ def test_corpus_prefers_processed_refs_bib(tmp_path):
 def test_cli_label_writes_label_files(tmp_path):
     make_paper_dir(tmp_path / "raw")
     out = tmp_path / "labels"
-    assert A.main(["label", "--raw-root", str(tmp_path / "raw"), "--out-dir", str(out)]) == 0
+    assert A.main(["label", "--raw-root", str(tmp_path / "raw"),
+                   "--processed-root", str(tmp_path / "raw"), "--out-dir", str(out)]) == 0
     doc = json.loads((out / "2410-13025.json").read_text(encoding="utf-8"))
     by_key = {r["citation_key"]: r for r in doc["labels"]}
     assert by_key["vaswani"]["groundtruth_arxiv_id"] == "1706.03762"
@@ -265,7 +266,8 @@ def test_cli_label_writes_label_files(tmp_path):
 def test_cli_evaluate_writes_report(tmp_path):
     make_paper_dir(tmp_path / "raw")
     out = tmp_path / "rules.csv"
-    assert A.main(["evaluate", "--raw-root", str(tmp_path / "raw"), "--out", str(out)]) == 0
+    assert A.main(["evaluate", "--raw-root", str(tmp_path / "raw"),
+                   "--processed-root", str(tmp_path / "raw"), "--out", str(out)]) == 0
     header = out.read_text(encoding="utf-8").splitlines()[0]
     assert header.startswith("rule,n_gold,n_answerable,fired,correct")
 
@@ -309,7 +311,8 @@ def test_cli_audit_writes_missed_candidates(tmp_path):
                           "ref_s2_id": None}
     (d / "references.json").write_text(json.dumps(refs), encoding="utf-8")
     out = tmp_path / "audit.csv"
-    assert A.main(["audit", "--raw-root", str(tmp_path / "raw"), "--out", str(out)]) == 0
+    assert A.main(["audit", "--raw-root", str(tmp_path / "raw"),
+                   "--processed-root", str(tmp_path / "raw"), "--out", str(out)]) == 0
     lines = out.read_text(encoding="utf-8-sig").splitlines()
     assert lines[0].startswith("arxiv_id,ung_vien,")
     assert len(lines) == 2 and "1810.04805" in lines[1]  # BERT không có mục nào: bị sót

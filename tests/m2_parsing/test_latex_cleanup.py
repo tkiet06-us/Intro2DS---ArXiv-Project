@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.m2_parsing.latex_cleanup import cleanup_latex, normalize_math
+from src.m2_parsing.tex.cleanup import cleanup_latex, normalize_math
 
 
 # ---------------------------------------------------------------- (1) Xóa định dạng thừa
@@ -343,7 +343,7 @@ def test_normalize_math_only_modifies_math():
 
 def test_cleanup_handles_exposed_tokens_and_is_stable():
     """Token bị lộ sau lượt đầu ([tbp][tp], toán, định dạng) vẫn phải được dọn sạch."""
-    from src.m2_parsing import latex_cleanup as lc
+    from src.m2_parsing.tex import cleanup as lc
 
     src = (
         "\\centering % c\n\n\n\n$$a$$ \\vspace{1em} \\[b\\] \\( c \\)\n"
