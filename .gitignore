@@ -39,3 +39,7 @@ data/raw/*.json
 
 docs/*.md
 *.md
+
+# ===== Kết quả chạy M3 / gói dữ liệu cho Colab =====
+outputs/
+*.zip

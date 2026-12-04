@@ -1,4 +1,4 @@
-from src.m3_matching.evaluate import mrr
+from src.m3_matching.evaluation import mrr
 
 
 def test_mrr():

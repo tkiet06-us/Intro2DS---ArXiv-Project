@@ -1,4 +1,4 @@
-"""Test contract mô hình xếp hạng trong ``src.m3_matching.matching_model``.
+"""Test contract mô hình xếp hạng trong ``src.m3_matching.modeling.matching_model``.
 
 Chạy: ``pytest tests/m3_matching/test_matching_model.py -q``
 """
@@ -9,7 +9,7 @@ from dataclasses import FrozenInstanceError
 import numpy as np
 import pytest
 
-from src.m3_matching.matching_model import (
+from src.m3_matching.modeling.matching_model import (
     PAD,
     FeatureRankBaseline,
     MatchingModel,

@@ -1,18 +1,6 @@
-"""Đọc mục BibTeX và pool reference của từng bài từ thư mục làm việc của M1/M2 (M3).
+"""Đọc mục BibTeX và pool reference của từng bài từ thư mục ``<root>/<yymm-id>/`` (M1/M2).
 
-Dùng khi CHƯA có bảng ``bibtex``/``references`` dạng Parquet (task P4-02): gán nhãn tự động,
-khảo sát luật gán nhãn và gán nhãn tay có thể chạy ngay trên thư mục từng bài.
-
-Nguồn dữ liệu của một bài ``<root>/<yymm-id>/``:
-    - ``references.json`` (M1, ``s2_api``): pool ứng viên, chỉ gồm ref có arXiv ID, key dạng
-      tên thư mục (``2403-13187``, ``hep-th_9901001``).
-    - Mục BibTeX, theo thứ tự ưu tiên:
-        1. ``refs.bib`` đã chuẩn hóa và khử trùng của M2 (``run_m2``) nếu có ``processed_root``;
-        2. nếu chưa có, trích lại từ nguồn TeX thô ``v1/``, ``v2/``... bằng đúng các hàm của M2
-           (``resolve_paper`` -> ``extract_bibtex`` -> ``dedup_bibtex_versions``).
-
-Lưu ý: ``citation_key`` ở đường 2 chỉ trùng với bảng ``bibtex`` cuối cùng nếu parser M2 không
-đổi giữa hai lần chạy (README mục 16, "đóng băng parser"). Nhãn tay nên gán trên đường 1.
+Ưu tiên ``refs.bib`` của M2; chưa có thì trích lại từ nguồn TeX bằng các hàm của M2.
 """
 
 from __future__ import annotations
@@ -23,9 +11,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from src.common.ids import from_folder_name
-from src.m2_parsing import bibtex as bibtex_extractor
-from src.m2_parsing import dedup
-from src.m2_parsing import tex as latex_parser
+from src.m2_parsing.bibtex import extract_bibtex, parse_bib_file
+from src.m2_parsing.dedup import dedup_bibtex_versions
+from src.m2_parsing.tex import resolve_paper
+from src.m3_matching.paths import DEFAULT_PAPERS_DIR
 from src.schemas import Bibtex, Reference
 
 logger = logging.getLogger(__name__)
@@ -45,15 +34,7 @@ class PaperRecord:
 
 
 def load_candidates(paper_dir: Path, arxiv_id: str) -> list[Reference]:
-    """Đọc pool ứng viên từ ``references.json`` của M1, sắp tăng dần theo ``ref_arxiv_id``.
-
-    Args:
-        paper_dir: Thư mục bài, ví dụ ``data/raw/papers_kiet/2410-13025``.
-        arxiv_id: ID chuẩn của bài đang trích dẫn.
-
-    Returns:
-        Danh sách ``Reference``; rỗng nếu chưa có ``references.json``.
-    """
+    """Đọc pool ứng viên từ ``references.json`` của M1, sắp tăng dần theo ``ref_arxiv_id``."""
     path = paper_dir / REFERENCES_NAME
     if not path.is_file():
         return []
@@ -89,42 +70,26 @@ def _version_dirs(paper_dir: Path) -> list[tuple[int, Path]]:
 
 
 def extract_entries_from_raw(paper_dir: Path) -> list[dict]:
-    """Trích mục BibTeX từ nguồn TeX thô của mọi version rồi khử trùng như M2.
-
-    Args:
-        paper_dir: Thư mục bài chứa ``v1/``, ``v2/``...
-
-    Returns:
-        Danh sách entry (dict) sau ``dedup_bibtex_versions``; rỗng nếu không version nào có TeX.
-    """
+    """Trích mục BibTeX từ nguồn TeX thô của mọi version rồi khử trùng như M2."""
     by_version: dict[int, list[dict]] = {}
     for version, vdir in _version_dirs(paper_dir):
-        latex = latex_parser.resolve_paper(vdir)
+        latex = resolve_paper(vdir)
         # Trích trên nội dung đã ghép, TRƯỚC cleanup, giống run_m2.
-        by_version[version] = bibtex_extractor.extract_bibtex(latex, vdir) if latex else []
-    entries, _ = dedup.dedup_bibtex_versions(by_version)
+        by_version[version] = extract_bibtex(latex, vdir) if latex else []
+    entries, _ = dedup_bibtex_versions(by_version)
     return entries
 
 
 def load_paper(
     paper_dir: Path, processed_root: Path | None = None
 ) -> PaperRecord:
-    """Đọc một bài: pool từ M1, mục BibTeX từ M2 (``refs.bib``) hoặc trích lại từ TeX thô.
-
-    Args:
-        paper_dir: Thư mục bài của M1 (``<raw_root>/<yymm-id>``).
-        processed_root: Thư mục đầu ra M2 (chứa ``<yymm-id>/refs.bib``); ``None`` thì luôn
-            trích lại từ TeX thô.
-
-    Returns:
-        ``PaperRecord``; bài lỗi khi trích thì ``entries`` rỗng và lỗi được log.
-    """
+    """Đọc một bài: pool từ M1, mục BibTeX từ M2 (``refs.bib``) hoặc trích lại từ TeX thô."""
     arxiv_id = from_folder_name(paper_dir.name)
     record = PaperRecord(arxiv_id=arxiv_id, candidates=load_candidates(paper_dir, arxiv_id))
     processed_bib = processed_root / paper_dir.name / PROCESSED_BIB_NAME if processed_root else None
     try:
         if processed_bib is not None and processed_bib.is_file():
-            raw_entries = bibtex_extractor.parse_bib_file(processed_bib)
+            raw_entries = parse_bib_file(processed_bib)
             record.entry_source = "processed"
         else:
             raw_entries = extract_entries_from_raw(paper_dir)
@@ -136,7 +101,7 @@ def load_paper(
                 continue
             seen.add(key)
             record.entries.append(_to_bibtex(arxiv_id, entry))
-    except Exception:  # một bài lỗi không được làm sập cả dải (README 6.9.8)
+    except Exception:  # một bài lỗi không làm dừng cả dải
         logger.exception("Không đọc được mục BibTeX của %s", arxiv_id)
         record.entries = []
         record.entry_source = "none"
@@ -144,15 +109,7 @@ def load_paper(
 
 
 def iter_paper_dirs(raw_root: Path, ids: set[str] | None = None) -> list[Path]:
-    """Liệt kê thư mục bài trong ``raw_root`` (có ``references.json``), lọc theo ``ids`` nếu có.
-
-    Args:
-        raw_root: Thư mục chứa các thư mục ``<yymm-id>`` của M1.
-        ids: Tập arXiv ID chuẩn cần lấy; ``None`` là lấy hết.
-
-    Returns:
-        Danh sách thư mục, sắp theo tên.
-    """
+    """Liệt kê thư mục bài trong ``raw_root`` (có ``references.json``), lọc theo ``ids`` nếu có."""
     dirs = []
     for path in sorted(raw_root.iterdir()):
         if not path.is_dir() or not (path / REFERENCES_NAME).is_file():
@@ -164,5 +121,5 @@ def iter_paper_dirs(raw_root: Path, ids: set[str] | None = None) -> list[Path]:
 
 
 __all__ = [
-    "PaperRecord", "extract_entries_from_raw", "iter_paper_dirs", "load_candidates", "load_paper",
+    "DEFAULT_PAPERS_DIR", "PaperRecord", "extract_entries_from_raw", "iter_paper_dirs", "load_candidates", "load_paper",
 ]
