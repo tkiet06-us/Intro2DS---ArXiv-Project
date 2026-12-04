@@ -71,9 +71,30 @@ def test_run_m3_load_contexts_raw_layout_with_processed_dir_holding_parquet(tmp_
 
     papers_dir = tmp_path / "processed" / "m3_matching"
     _one_paper_dir(papers_dir)
-    # --processed-dir mặc định (data/processed) không có thư mục bài -> đọc hierarchy.json trong --raw-dir.
+    # --processed-dir không có thư mục bài -> đọc hierarchy.json trong --raw-dir.
     sources, dates = load_contexts(["2506.00788"], "raw", tmp_path / "processed", papers_dir)
 
+    assert dates == {"2506.00788": "2025-06-02"}
+    assert any("vaswani2017attention" in s.content for s in sources["2506.00788"])
+
+
+def test_run_m3_reads_m1_and_m2_files_from_separate_paper_dirs(tmp_path):
+    from src.m3_matching.pipeline.run_m3 import load_contexts, load_tables
+
+    raw, proc = tmp_path / "raw" / "papers_all", tmp_path / "processed" / "papers_all"
+    _write_json(raw / "2506-00788" / "metadata.json", {"arxiv_id": "2506.00788", "submission_date": "2025-06-02",
+                                                       "revised_dates": []})
+    _write_json(raw / "2506-00788" / "references.json", {"1706-03762": {"ref_title": "Attention Is All You Need"}})
+    _write_json(proc / "2506-00788" / "hierarchy.json", {
+        "elements": {"2506-00788#s1": r"Attention \cite{vaswani2017attention}."},
+        "hierarchy": {"1": {"2506-00788#s1": "2506-00788"}},
+    })
+    (proc / "2506-00788" / "refs.bib").write_text(BIB, encoding="utf-8")
+
+    bib, ref, source = load_tables(["2506.00788"], proc, raw)
+    sources, dates = load_contexts(["2506.00788"], source, proc, raw)
+
+    assert source == "raw" and len(bib) == 2 and list(ref.ref_arxiv_id) == ["1706.03762"]
     assert dates == {"2506.00788": "2025-06-02"}
     assert any("vaswani2017attention" in s.content for s in sources["2506.00788"])
 

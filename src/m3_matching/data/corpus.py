@@ -1,6 +1,6 @@
-"""Đọc mục BibTeX và pool reference của từng bài từ thư mục ``<root>/<yymm-id>/`` (M1/M2).
+"""Đọc mục BibTeX và pool reference của từng bài: ``references.json`` trong thư mục bài M1, ``refs.bib`` của M2.
 
-Ưu tiên ``refs.bib`` của M2; chưa có thì trích lại từ nguồn TeX bằng các hàm của M2.
+Ưu tiên ``refs.bib`` trong ``processed_root``; chưa có thì trích lại từ nguồn TeX (M1) bằng các hàm của M2.
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from src.common.ids import from_folder_name
 from src.m2_parsing.bibtex import extract_bibtex, parse_bib_file
 from src.m2_parsing.dedup import dedup_bibtex_versions
 from src.m2_parsing.tex import resolve_paper
-from src.m3_matching.paths import DEFAULT_PAPERS_DIR
 from src.schemas import Bibtex, Reference
 
 logger = logging.getLogger(__name__)
@@ -121,5 +120,5 @@ def iter_paper_dirs(raw_root: Path, ids: set[str] | None = None) -> list[Path]:
 
 
 __all__ = [
-    "DEFAULT_PAPERS_DIR", "PaperRecord", "extract_entries_from_raw", "iter_paper_dirs", "load_candidates", "load_paper",
+    "PaperRecord", "extract_entries_from_raw", "iter_paper_dirs", "load_candidates", "load_paper",
 ]

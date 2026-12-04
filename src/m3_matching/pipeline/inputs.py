@@ -1,6 +1,7 @@
 """Đầu vào của pipeline M3: bảng ``bibtex``/``references`` và nguồn ngữ cảnh trích dẫn.
 
-Ưu tiên Parquet trong ``processed_dir``; không có thì đọc file của từng bài trong ``raw_dir``.
+Ưu tiên bảng Parquet trong ``processed_dir``; không có thì đọc file của từng bài: ``refs.bib``, ``hierarchy.json``
+trong ``processed_dir`` (M2), ``metadata.json``, ``references.json`` trong ``raw_dir`` (M1).
 """
 from __future__ import annotations
 
@@ -66,7 +67,7 @@ def load_tables(
         log.warning("Không thấy bibtex/references trong %s", base)
     if raw_dir is None:
         raise FileNotFoundError("không có bảng bibtex/references: truyền --processed-dir chứa Parquet "
-                                "hoặc --raw-dir data/processed/m3_matching")
+                                "hoặc --raw-dir data/raw/papers_all")
     proc_for_raw = _paper_files_dir(processed_dir, ids)
     log.info("Đọc thô refs.bib (%s) + references.json (%s)", proc_for_raw or raw_dir, raw_dir)
     bibs, refs = [], []

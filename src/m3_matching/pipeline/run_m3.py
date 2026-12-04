@@ -33,7 +33,7 @@ from src.m3_matching.modeling.selection import (  # noqa: F401
     primary_group,
     run_selection,
 )
-from src.m3_matching.paths import DEFAULT_PAPERS_DIR, DEFAULT_PREDICTIONS_PATH
+from src.m3_matching.paths import DEFAULT_LABELS_DIR, DEFAULT_PREDICTIONS_PATH, DEFAULT_PROCESSED_DIR, DEFAULT_RAW_DIR
 
 # Tái xuất cho notebook gọi qua ``run_m3`` (``R.step``, ``R.load_tables``, ``R.run_grid``...).
 from src.m3_matching.pipeline.inputs import load_contexts, load_tables  # noqa: F401
@@ -100,18 +100,18 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python -m src.m3_matching.pipeline.run_m3",
         description="Milestone 3: bảng bibtex + references + file nhãn -> predictions.parquet và thống kê.")
     io = ap.add_argument_group("đầu vào / đầu ra")
-    io.add_argument("--processed-dir", default="data/processed",
-                    help="thư mục chứa bibtex/references (+ papers/elements/hierarchy) dạng Parquet "
-                         "(hoặc bibtex/, references/ dạng shard)")
-    io.add_argument("--raw-dir", default=DEFAULT_PAPERS_DIR.as_posix(),
-                    help="thư mục bài (mặc định: %(default)s): đọc refs.bib + references.json + metadata.json + "
-                         "hierarchy.json khi chưa có Parquet")
-    io.add_argument("--labels", default="data/labels", help="thư mục file nhãn <id>.json")
+    io.add_argument("--raw-dir", default=DEFAULT_RAW_DIR.as_posix(),
+                    help="thư mục bài M1 <yymm-id>/: metadata.json + references.json (mặc định: %(default)s)")
+    io.add_argument("--processed-dir", default=DEFAULT_PROCESSED_DIR.as_posix(),
+                    help="thư mục bài M2 <yymm-id>/: refs.bib + hierarchy.json (mặc định: %(default)s); "
+                         "chứa bảng Parquet bibtex/references (+ papers/elements/hierarchy) thì đọc Parquet")
+    io.add_argument("--labels", default=DEFAULT_LABELS_DIR.as_posix(),
+                    help="thư mục file nhãn <id>.json (mặc định: %(default)s)")
     io.add_argument("--config", default="configs/config.yaml", help="file chứa m3_labeling.members")
     io.add_argument("--assignment", default=None, help="(tùy chọn) assignment.csv, chỉ để kiểm tra bài gán tay")
     io.add_argument("--out-dir", default="outputs/m3", help="nơi ghi predictions, CSV, log")
-    io.add_argument("--predictions", default=None,
-                    help=f"(tùy chọn) đường dẫn ghi thêm predictions.parquet (vd {DEFAULT_PREDICTIONS_PATH.as_posix()})")
+    io.add_argument("--predictions", default=DEFAULT_PREDICTIONS_PATH.as_posix(),
+                    help="nơi ghi thêm bảng predictions.parquet ngoài --out-dir (mặc định: %(default)s)")
     ml = ap.add_argument_group("mô hình")
     ml.add_argument("--models", nargs="+", default=list(MODEL_ORDER),
                     help="trong số: " + " ".join(MODEL_ORDER) + " (baseline luôn chạy; mặc định: tất cả)")

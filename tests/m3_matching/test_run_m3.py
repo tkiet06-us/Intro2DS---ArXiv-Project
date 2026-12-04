@@ -51,7 +51,8 @@ def _dataset(tmp_path, n_manual=5, n_auto=5, members=("an", "binh"), seed=0):
 def _run(tmp_path, cfg, labels, proc, *extra):
     out = tmp_path / "out"
     metrics = R.main(["--processed-dir", str(proc), "--labels", str(labels), "--config", str(cfg),
-                      "--out-dir", str(out), "--models", "logreg", "lgbm", "--trees", "40",
+                      "--out-dir", str(out), "--predictions", str(out / "predictions.parquet"),
+                      "--models", "logreg", "lgbm", "--trees", "40",
                       "--auto-share", "0.3", "--n-boot", "200", "--log-every", "0", *extra])
     return out, metrics
 
